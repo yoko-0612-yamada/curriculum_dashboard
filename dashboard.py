@@ -15964,6 +15964,7 @@ elif page == "管理（入力）":
         "🔁 座席予約受付CSV取込",
         "🔄 座席予約現在状態CSV",
         "👥 生徒管理",
+        "💬 NEXT STAGE",
         "📅 固定予定（生徒別・週指定）",
         "📘 カリキュラム管理",
         "🎯 検定課題管理",
@@ -16001,6 +16002,11 @@ elif page == "管理（入力）":
     # ---------------------------
     if admin_section != "🗓️ 月スケジュール":
         render_app_navigation(None)
+
+    if admin_section == "💬 NEXT STAGE":
+        from next_stage import render as render_next_stage
+        render_next_stage(st, DATA_DIR / "next_stage_responses.csv", STUDENTS_CSV,
+                          student_enrollment_mask, write_csv_atomic)
 
     if admin_section == "🤖 Bot匿名CSV":
         st.subheader("🤖 Bot用匿名スケジュールCSV")
