@@ -9,6 +9,10 @@ import os
 import pandas as pd
 
 VERSION = 'next_stage_v2'
+# Event rows reuse the existing columns without rewriting old responses.
+# response_id is the event ID; supersedes_response_id is the observed head;
+# recorded_at / recorded_by / correction_reason record event metadata.
+INVALIDATION_SCHEMA = '1/session_invalidation'
 QUESTIONS = {
  'q1': ('interest_technology', 'いま気になる技術は？', dict(zip(
   ['scratch','python','unity','html_css','javascript','machine_learning','deep_learning','generative_ai','undecided'],
@@ -31,15 +35,36 @@ for q in FREE: COLS += [q+'_status',q+'_memo']
 COLS += ['teacher_memo']
 
 
+def is_invalidation(row):
+    return row['schema_version'] == INVALIDATION_SCHEMA
+
+
+def make_invalidation(source, reason, event_id=None):
+    """Capture the observed response ID for conflict detection; never copy answers."""
+    row=dict.fromkeys(COLS,'')
+    row.update(response_id=event_id or uuid4().hex, session_id=source['session_id'],
+               student_id=source['student_id'], answered_date=source['answered_date'],
+               recorded_at=datetime.now().astimezone().isoformat(timespec='microseconds'),
+               questionnaire_version=VERSION, schema_version=INVALIDATION_SCHEMA,
+               supersedes_response_id=source['response_id'], correction_reason=reason.strip())
+    return row
+
+
 def validate(row):
     for k in ['response_id','session_id','student_id']:
         if not str(row[k]).strip(): raise ValueError(f'{k}が空です')
-    if row['schema_version'] != '1' or row['questionnaire_version'] != VERSION:
+    if row['schema_version'] not in ('1', INVALIDATION_SCHEMA) or row['questionnaire_version'] != VERSION:
         raise ValueError('未対応の回答形式／設問版です')
     date.fromisoformat(row['answered_date'])
     datetime.fromisoformat(row['recorded_at'])
     if bool(row['supersedes_response_id'].strip()) != bool(row['correction_reason'].strip()):
         raise ValueError('訂正対象と短い訂正理由が必要です')
+    if is_invalidation(row):
+        if not row['supersedes_response_id'].strip() or not row['correction_reason'].strip():
+            raise ValueError('無効化対象と理由が必要です')
+        if any(row[k] for k in COLS if k.startswith(('q1_', 'q2_', 'q3_', 'q4_', 'q5_')) or k=='teacher_memo'):
+            raise ValueError('無効化イベントに回答内容は保存できません')
+        return
     for q in list(QUESTIONS)+list(FREE):
         status=row[q+'_status']
         if status not in STATUS: raise ValueError(f'{q}: 回答状態を選択してください')
@@ -80,11 +105,12 @@ def validate_history(df):
     """A session is one append-only, unbranched chain for exactly one student.
     File order establishes ancestry; wall-clock changes cannot select an older head.
     """
-    seen, heads = {}, {}
+    seen, heads, invalidated = {}, {}, set()
     for row in df.to_dict('records'):
         validate(row)
         rid, session, parent = row['response_id'], row['session_id'], row['supersedes_response_id']
         if rid in seen: raise ValueError('回答IDが重複しています')
+        if session in invalidated: raise ValueError('無効化済みの会話に追記できません')
         if parent:
             if parent not in seen: raise ValueError('訂正元が存在しないか、履歴の順序が不正です')
             source=seen[parent]
@@ -94,12 +120,19 @@ def validate_history(df):
         elif session in heads:
             raise ValueError('会話IDが重複しています')
         seen[rid]=row
-        heads[session]=rid
+        if is_invalidation(row):
+            if row['answered_date'] != seen[parent]['answered_date']:
+                raise ValueError('無効化対象の会話日が一致しません')
+            invalidated.add(session)
+        else:
+            heads[session]=rid
 
 
 def history(df,sid):
     """Effective responses, ordered by conversation date, never correction time."""
     validate_history(df)
+    invalidated=set(df.loc[df.schema_version.eq(INVALIDATION_SCHEMA),'session_id'])
+    df=df[~df.session_id.isin(invalidated)]
     replaced=set(df.supersedes_response_id)-{''}
     result=df[df.student_id.eq(sid) & ~df.response_id.isin(replaced)].copy()
     roots=df[df.supersedes_response_id.eq('')].set_index('session_id').recorded_at
@@ -110,7 +143,13 @@ def history(df,sid):
 
 def correction_history(df,session_id):
     """Oldest first, with all original values preserved."""
-    return df[df.session_id.eq(session_id)].copy()
+    validate_history(df)
+    return df[df.session_id.eq(session_id) & df.schema_version.eq('1')].copy()
+
+
+def invalidation_history(df,sid):
+    validate_history(df)
+    return df[df.student_id.eq(sid) & df.schema_version.eq(INVALIDATION_SCHEMA)].copy()
 
 
 def save(path,row,eligible_ids,atomic_writer):
@@ -137,7 +176,7 @@ def save(path,row,eligible_ids,atomic_writer):
                 raise ValueError('生徒変更・会話変更はできません')
             effective=history(current,row['student_id'])
             if not effective.response_id.eq(source.response_id).any():
-                raise ValueError('別の訂正が保存されています。再読込して最新回答から訂正してください')
+                raise ValueError('別の訂正または無効化が保存されています。再読込して最新状態を確認してください')
         else:
             if current.session_id.eq(row['session_id']).any(): raise ValueError('会話IDが重複しています')
             if row['student_id'] not in eligible_ids(): raise ValueError('現在在籍している生徒ではないため、新規保存できません')
@@ -180,7 +219,7 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
     if not ids: st.info('対象生徒・保存済み履歴はありません'); return
     sid=st.selectbox('生徒選択',ids,format_func=lambda x:f'{names.get(x,"マスタ未登録")}（{x}）'+('／履歴閲覧' if x not in current else ''),key='next_stage_student')
     h=history(responses,sid)
-    def show(row, actions=True):
+    def show(row, actions=True, include_history=False):
         st.caption(f"会話日：{row['answered_date']} ／ 記録日時：{row['recorded_at']} ／ {row['questionnaire_version']}")
         for q,(_,label,choices) in QUESTIONS.items():
             st.write(f'{q.upper()}｜{label}：{STATUS[row[q+"_status"]]}')
@@ -194,6 +233,9 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
         if actions:
             if st.button('訂正',key='ns_correct_'+row['response_id']):
                 st.session_state[f'next_stage_edit_{sid}']=dict(row)
+            if st.button('無効化',key='ns_invalidate_'+row['response_id']):
+                st.session_state[f'next_stage_invalidate_{sid}']={'source':dict(row),'event_id':uuid4().hex}
+        if actions or include_history:
             chain=correction_history(responses,row['session_id'])
             if len(chain)>1:
                 with st.expander('訂正履歴を見る'):
@@ -203,7 +245,7 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
                         st.caption(f"訂正日時：{replacement['recorded_at']} ／ 訂正理由：{replacement['correction_reason']}")
                         show(old,actions=False)
     st.markdown('### 最新のNEXT STAGE')
-    if h.empty: st.info('まだ会話記録はありません')
+    if h.empty: st.info('通常表示する有効な会話記録はありません')
     else: show(h.iloc[0])
     if st.session_state.pop('next_stage_saved',False): st.success('会話を保存し、再読込を確認しました')
     def editor(base=None):
@@ -271,10 +313,46 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
         with st.expander(f"{row['answered_date']} ／ {row['recorded_at']}"): show(row)
 
     edit=st.session_state.get(f'next_stage_edit_{sid}')
-    if edit:
+    if edit and edit['session_id'] not in set(invalidation_history(responses,sid).session_id):
         st.markdown('### 回答を訂正')
         st.caption('元回答は残ります。別の生徒への変更はできません。')
         if st.button('訂正を閉じる／最新を再読込',key='ns_close_edit'):
             st.session_state.pop(f'next_stage_edit_{sid}',None)
             st.rerun()
         editor(edit)
+
+    request_key=f'next_stage_invalidate_{sid}'
+    request=st.session_state.get(request_key)
+    if request:
+        source=request['source']; prefix='ns_invalidate_confirm_'+request['event_id']
+        st.markdown('### 会話記録の無効化を確認')
+        st.warning(f"{names.get(sid, sid)} ／ 会話日 {source['answered_date']} の会話全体を通常表示から外します。訂正履歴は残ります。今回は取消できません。")
+        reason=st.text_input('無効化理由（必須。例：別生徒へ誤登録、二重登録）',key=prefix+'_reason')
+        confirmed=st.checkbox('対象生徒・会話日と、取消できないことを確認しました',key=prefix+'_confirm')
+        if st.button('閉じる／最新を再読込',key=prefix+'_close'):
+            st.session_state.pop(request_key,None);st.rerun()
+        if st.button('この会話記録を無効化する',disabled=not confirmed or not reason.strip(),key=prefix+'_save'):
+            if 'payload' not in request:
+                request['payload']=make_invalidation(source,reason,request['event_id'])
+            try:
+                save(path,request['payload'],eligible,atomic_writer)
+            except Exception as exc:
+                st.error(f'無効化を完了できませんでした: {exc}')
+                try:
+                    if not load(path).response_id.eq(request['event_id']).any(): request.pop('payload',None)
+                except ValueError: pass
+            else:
+                st.session_state.pop(request_key,None)
+                st.session_state.pop(f'next_stage_edit_{sid}',None)
+                st.session_state['next_stage_invalidated']=True
+                st.rerun()
+    if st.session_state.pop('next_stage_invalidated',False):
+        st.success('会話全体を無効化し、再読込を確認しました。元回答・訂正履歴は残っています。')
+    invalidations=invalidation_history(responses,sid)
+    if not invalidations.empty:
+        with st.expander('無効化された記録を見る'):
+            for event in invalidations.to_dict('records')[::-1]:
+                st.caption(f"会話日：{event['answered_date']} ／ 無効化日時：{event['recorded_at']} ／ 記録者：{event['recorded_by'] or '未設定'}")
+                st.text('無効化理由：'+event['correction_reason'])
+                final_response=responses.loc[responses.response_id.eq(event['supersedes_response_id'])].iloc[0]
+                show(final_response,actions=False,include_history=True)
