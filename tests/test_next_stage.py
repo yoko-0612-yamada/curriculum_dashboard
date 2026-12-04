@@ -134,7 +134,7 @@ class NextStageUiTests(unittest.TestCase):
         for sid in ['OLD','MISSING']:
             at.selectbox(key='next_stage_student').set_value(sid).run()
             self.assertFalse(at.exception)
-            self.assertTrue(any('履歴閲覧のみ' in i.value for i in at.info))
+            self.assertTrue(any('新規登録できません' in i.value for i in at.info))
             self.assertFalse(any(b.label=='会話を保存' for b in at.button))
     def test_invalid_enrollment_blocks_new_input(self):
         self.f.write('students.csv',[dict(student_id='BAD',display_name='架空',join_date='bad-date',is_active='true')])
