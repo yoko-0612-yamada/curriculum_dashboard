@@ -89,6 +89,29 @@ def validate(row):
             raise ValueError(f'{q}: 回答状態と回答内容が一致しません')
 
 
+def validation_message(row, error):
+    """Translate the existing validator's first failure; never decide validity."""
+    message=str(error)
+    if message=='訂正対象と短い訂正理由が必要です':
+        return '訂正理由を入力してください'
+    for q in list(QUESTIONS)+list(FREE):
+        if message==f'{q}: 回答状態を選択してください':
+            return f'{q.upper()}の回答状態を選択してください'
+        if message==f'{q}: 回答状態と回答内容が一致しません':
+            if row[q+'_status']=='answered':
+                return f'{q.upper()}は「回答あり」ですが、回答が未入力です'
+            return f'{q.upper()}の回答状態と内容を確認してください'
+    if message=='「まだ分からない」と具体的な選択肢は同時選択できません':
+        for q in QUESTIONS:
+            try:
+                ids=[a['answer_id'] for a in json.loads(row[q+'_answers'])]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if 'undecided' in ids and len(ids)>1:
+                return f'{q.upper()}で「まだ分からない」と他の選択肢は同時に選べません'
+    return '入力内容を確認してください。解消しない場合は管理者へ確認してください'
+
+
 def load(path):
     path=Path(path)
     if not path.exists(): return pd.DataFrame(columns=COLS)
@@ -249,6 +272,7 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
     else: show(h.iloc[0])
     if st.session_state.pop('next_stage_saved',False): st.success('会話を保存し、再読込を確認しました')
     def editor(base=None):
+        target_heading=st.empty()
         st.caption('番号は表示用です。「まだ分からない」と他の選択肢は同時保存できません。未保存入力は生徒・画面の切替前に保存してください。')
         token_key=f'next_stage_token_{sid}' if base is None else f'next_stage_edit_token_{base["response_id"]}'
         if token_key not in st.session_state: st.session_state[token_key]=uuid4().hex
@@ -259,6 +283,11 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
             row.update(session_id=base['session_id'], supersedes_response_id=base['response_id'])
             row['correction_reason']=st.text_input('訂正理由（短く必須。例：入力ミス）',key=prefix+'reason')
         row['answered_date']=st.date_input('会話日',value=date.fromisoformat(base['answered_date']) if base else date.today(),max_value=date.today(),key=prefix+'date').isoformat()
+        target_name=names.get(sid, f'マスタ未登録（{sid}）')
+        target_date=date.fromisoformat(row['answered_date']).strftime('%Y/%m/%d')
+        target_heading.text(('NEXT STAGEを記録' if base is None else 'NEXT STAGEを訂正')
+                            + f'\n{target_name} さん\n会話日：{target_date}'
+                            + ('\n元の回答を訂正しています。' if base is not None else ''))
         for q,(_,label,choices) in QUESTIONS.items():
             st.markdown(f'**{q.upper()}｜{label}**')
             status=st.selectbox('回答状態',[None,*STATUS],index=[None,*STATUS].index(base[q+'_status']) if base else 0,format_func=lambda x:STATUS.get(x,'選択してください'),key=prefix+q+'status')
@@ -281,10 +310,18 @@ def render(st,path,students_path,enrollment_mask,atomic_writer):
             if status=='answered': row[q+'_memo']=st.text_area('本人の回答（聞き取り要約）',value=base[q+'_memo'] if base else '',key=prefix+q+'memo')
         row['teacher_memo']=st.text_area('先生の補足（本人の回答とは分けて記録）',value=base['teacher_memo'] if base else '',key=prefix+'teacher')
         st.caption('会話に不要な個人情報・センシティブな内容は記録しないでください。')
+        st.text(f'{target_name} さん／{target_date} の'
+                + ('NEXT STAGEを保存します' if base is None else '回答を訂正します'))
         confirmed=st.checkbox('生徒・会話日・回答を確認しました',key=prefix+'confirm')
         row['recorded_at']=datetime.now().astimezone().isoformat(timespec='microseconds')
+        reasons=[]
         try: validate(row); valid=True
-        except ValueError: valid=False
+        except ValueError as exc:
+            valid=False
+            reasons.append(validation_message(row,exc))
+        if not confirmed: reasons.append('保存前の確認にチェックしてください')
+        if reasons:
+            st.info('保存する前に確認してください\n\n'+'\n\n'.join('・'+reason for reason in reasons))
         if st.button('訂正を保存' if base else '会話を保存',disabled=not confirmed or not valid,key=prefix+'save'):
             # Keep the exact payload for retry after a successful write but interrupted UI.
             payload_key=prefix+'payload'
