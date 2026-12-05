@@ -15965,6 +15965,7 @@ elif page == "管理（入力）":
         "🔄 座席予約現在状態CSV",
         "👥 生徒管理",
         "💬 NEXT STAGE",
+        "🧭 TECH MAP確認",
         "📅 固定予定（生徒別・週指定）",
         "📘 カリキュラム管理",
         "🎯 検定課題管理",
@@ -16002,6 +16003,11 @@ elif page == "管理（入力）":
     # ---------------------------
     if admin_section != "🗓️ 月スケジュール":
         render_app_navigation(None)
+
+    if admin_section == "🧭 TECH MAP確認":
+        from tech_map import render as render_tech_map
+        render_tech_map(st, DATA_DIR, student_status_display,
+                        resolve_course_history_ids, active_curriculum_task_mask)
 
     if admin_section == "💬 NEXT STAGE":
         from next_stage import render as render_next_stage
