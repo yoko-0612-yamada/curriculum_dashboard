@@ -1,4 +1,4 @@
-"""Read-only TECH MAP evidence. No assessment, persistence or import-time I/O."""
+"""Read-only evidence with a separate global presentation-settings editor. No assessment."""
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -198,7 +198,27 @@ def group_technologies(facts, mapping=TECHNOLOGIES):
 def render(st,directory,status_display,resolve_history_ids,active_task_mask):
     st.subheader('TECH MAP確認')
     st.caption('読取専用：記録上の事実を確認します。TECH MAP状態は未判定です。記録なしは未経験を意味しません。')
+    from tech_map_settings import render_settings
+    from tech_map_criteria import CRITERIA, MAPPING_DRAFTS, candidate_courses
+    with st.expander('TECH MAP表示設定（全生徒共通）'):
+        display_config=render_settings(st,Path(directory)/'tech_map_config'/'display.json')
     sources=read_sources(directory)
+    with st.expander('Scratch／Pythonの教育基準・mapping（未承認）'):
+        st.caption('教育基準案は判断材料です。自動判定・明示記録の保存・mapping承認は行いません。')
+        for key,criteria in CRITERIA.items():
+            st.write(key+' ／ '+criteria['criteria_version']+' ／ 教育基準案・未承認')
+            st.write('体験した：'+'、'.join(criteria['experienced']))
+            st.write('入門クリア候補：'+'、'.join(criteria['intro_completed']))
+            st.caption('mapping：未設定・未承認 ／ '+MAPPING_DRAFTS[key]['mapping_version'])
+        master=sources['curriculum_courses']
+        if master.frame is None:
+            st.warning('教材マスタを確認できないため、候補調査はできません。')
+        else:
+            candidates=candidate_courses(master.frame)
+            if candidates:
+                st.dataframe(pd.DataFrame(candidates),hide_index=True)
+                st.warning('名称からの候補です。教材本文・課題内容を確認するまで正式mappingにしません。')
+            else:st.info('Scratch／Pythonの名称候補を確認できません。教材本文・課題内容と対応IDの確認が必要です。')
     with st.expander('データ読込状態'):
         st.dataframe(pd.DataFrame([{'ファイル':k+'.csv','状態':LOAD_LABELS[v.state],'確認事項':v.error} for k,v in sources.items()]),hide_index=True)
     for name,source in sources.items():
@@ -240,7 +260,17 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask):
             if facts[key]:
                 with st.expander(label): st.dataframe(pd.DataFrame(facts[key]),hide_index=True)
         st.caption('技術mappingは試験用の枠のみです。正式な教材割当は未設定です。')
-        groups,unmapped=group_technologies(facts)
+        if display_config is None:
+            st.warning('表示設定を適用できません。技術別表示は停止し、教材の事実だけ表示します。')
+            groups,unmapped=[],facts['courses']
+        else:
+            mapping=[dict(technology_id=item['technology_id'],technology_name=item['display_name'],
+                          display_order=item['display_order'],course_ids=())
+                     for item in display_config['technologies'] if item['include']]
+            groups,unmapped=group_technologies(facts,mapping)
+            hidden=[item['display_name'] for item in display_config['technologies'] if not item['include']]
+            if hidden:
+                with st.expander('表示対象外の技術（記録は削除しません）'):st.write('、'.join(hidden))
         for group in groups:
             with st.expander(group['technology_name']+' ／ TECH MAP状態：未判定'):
                 if not group['course_ids']: st.info('関連教材は未設定です。')

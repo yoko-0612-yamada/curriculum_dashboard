@@ -113,7 +113,7 @@ class TechMapUiTests(unittest.TestCase):
     def test_readonly_view_and_all_data_unchanged(self):
         self.f.write('curriculum_progress.csv',[dict(student_id='DEMO001',course_id='DEMO_C01',task_id='DEMO_T01',is_done='true',is_skip='false',done_date='2026-01-01')])
         before={p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in self.f.data.iterdir()}
-        a=self.launch();self.assertTrue(any('未判定' in x.value for x in a.markdown));self.assertTrue(any('未設定教材' in x.label for x in a.expander));self.assertTrue(any('完了課題数：1' in x.value for x in a.markdown));self.assertFalse(any('保存' in b.label or '訂正' in b.label or '無効化' in b.label for b in a.button))
+        a=self.launch();self.assertTrue(any('未判定' in x.value for x in a.markdown));self.assertTrue(any('未設定教材' in x.label for x in a.expander));self.assertTrue(any('完了課題数：1' in x.value for x in a.markdown));self.assertFalse(any(('保存' in b.label or '訂正' in b.label or '無効化' in b.label) and b.label not in ['全生徒共通の表示設定を保存','表示設定を再読込（未保存の設定編集を破棄）'] for b in a.button))
         after={p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in self.f.data.iterdir()};self.assertEqual(before,after)
     def test_bad_source_warning_not_no_records(self):
         # Auxiliary reader is independent of existing dashboard startup normalization.
