@@ -2,3 +2,6 @@
 
 # Private NEXT STAGE records, backups and save locks
 next_stage_responses.csv*
+
+# Private TECH MAP events, backups and locks
+tech_map_events.csv*

@@ -197,14 +197,14 @@ def group_technologies(facts, mapping=TECHNOLOGIES):
 
 def render(st,directory,status_display,resolve_history_ids,active_task_mask):
     st.subheader('TECH MAP確認')
-    st.caption('読取専用：記録上の事実を確認します。TECH MAP状態は未判定です。記録なしは未経験を意味しません。')
+    st.caption('既存の学習事実は読取専用です。先生の明示記録とは分けて確認します。記録なしは未経験を意味しません。')
     from tech_map_settings import render_settings
     from tech_map_criteria import CRITERIA, MAPPING_DRAFTS, candidate_courses
     with st.expander('TECH MAP表示設定（全生徒共通）'):
         display_config=render_settings(st,Path(directory)/'tech_map_config'/'display.json')
     sources=read_sources(directory)
     with st.expander('Scratch／Pythonの教育基準・mapping（未承認）'):
-        st.caption('教育基準案は判断材料です。自動判定・明示記録の保存・mapping承認は行いません。')
+        st.caption('この欄は教育基準案の確認用です。自動判定・mapping承認は行いません。')
         for key,criteria in CRITERIA.items():
             st.write(key+' ／ '+criteria['criteria_version']+' ／ 教育基準案・未承認')
             st.write('体験した：'+'、'.join(criteria['experienced']))
@@ -230,7 +230,10 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask):
     if st.session_state.get('tech_map_student') not in ids: st.session_state['tech_map_student']=ids[0]
     sid=st.selectbox('確認する生徒',ids,format_func=lambda x:f"{entries[x]['name']}（{x}）／{entries[x]['state']}",key='tech_map_student')
     if entries[sid]['warning']: st.warning(entries[sid]['warning'])
-    st.write('TECH MAP状態：未判定')
+    from tech_map_events_ui import render as render_events
+    render_events(st,directory,sid,entries[sid]['name'],display_config,sources)
+    st.subheader('既存学習記録の事実確認')
+    st.write('既存進捗からのTECH MAP状態：未判定（自動判定しません）')
     st.caption('完了・skip数は残存する記録のtask ID数です。現在の有効課題数とは対象範囲が異なり、進捗率にはしません。')
     try: facts=extract_facts(sources,sid,resolve_history_ids,active_task_mask)
     except ValueError as exc:
