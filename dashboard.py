@@ -2363,6 +2363,36 @@ def _normalize_transfer_import_df(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def resolve_schedule_override_history(overrides_df):
+    """履歴は保持し、後続の追加・時間変更で置き換えられた取消だけを除く。
+
+    CSVの行順が操作順。取消より前の追加・時間変更は残し、既存の
+    時間変更による元予定抑制を維持する。最終取消は従来どおり適用する。
+    """
+    if overrides_df is None:
+        return pd.DataFrame()
+    rows = overrides_df.copy()
+    if rows.empty:
+        return rows
+    for col in ["student_id", "date", "slot", "action"]:
+        if col not in rows.columns:
+            rows[col] = ""
+    keys = list(zip(
+        rows["student_id"].fillna("").astype(str).str.strip(),
+        rows["date"].map(lambda v: pd.Timestamp(v).strftime("%Y-%m-%d")
+                         if pd.notna(pd.to_datetime(v, errors="coerce")) else str(v).strip()),
+        rows["slot"].map(normalize_slot),
+    ))
+    actions = rows["action"].map(normalize_action_value).tolist()
+    latest = {}
+    for key, action in zip(keys, actions):
+        if action in ("追加", "時間変更", "キャンセル"):
+            latest[key] = action
+    keep = [action != "キャンセル" or latest.get(key) == "キャンセル"
+            for key, action in zip(keys, actions)]
+    return rows.iloc[[i for i, valid in enumerate(keep) if valid]].copy()
+
+
 def _has_exact_cancel(overrides_df: pd.DataFrame, student_id: str, d: str, slot: str) -> bool:
     if overrides_df is None or overrides_df.empty:
         return False
@@ -3712,7 +3742,7 @@ def build_daily_plan_for_date(
         plan = pd.DataFrame(columns=["date", "student_id", "weekday", "slot", "session_type", "display_name", "grade", "number_of_times", "join_date", "start", "end", "note"])
 
     # 日付例外を重ねる
-    ov = schedule_overrides_df.copy() if schedule_overrides_df is not None else pd.DataFrame()
+    ov = resolve_schedule_override_history(schedule_overrides_df)
     for c in ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]:
         if c not in ov.columns:
             ov[c] = ""
@@ -3851,57 +3881,7 @@ def build_daily_plan_for_date(
                             add_view[_c] = ""
                     plan = pd.concat([plan, add_view], ignore_index=True)
 
-        # キャンセル：最後に反映する。同じ student_id × slot は最終的に消す。
-        # d383:
-        # 同じ student_id × date × slot に座席予約連携の履歴が複数ある場合は、
-        # CSV上で最後に登録された受付を最新状態として扱う。
-        # 例: 追加 → キャンセル → 再追加 なら、古いキャンセルは無効。
-        if not ov_day.empty:
-            _seat_hist = ov_day.copy()
-            if "note" not in _seat_hist.columns:
-                _seat_hist["note"] = ""
-            _seat_hist["note"] = _seat_hist["note"].fillna("").astype(str).str.strip()
-            _seat_hist["_row_order"] = range(len(_seat_hist))
-            _seat_hist["_slot_norm2"] = _seat_hist["slot"].map(normalize_slot)
-            _seat_hist["_is_seat_link"] = _seat_hist["note"].str.contains(
-                "座席予約連携", na=False
-            )
-
-            _seat_only = _seat_hist[_seat_hist["_is_seat_link"]].copy()
-            if not _seat_only.empty:
-                _latest_map = {}
-                for _, _rr in _seat_only.iterrows():
-                    _key = (
-                        str(_rr.get("student_id", "")).strip(),
-                        normalize_slot(_rr.get("slot", "")),
-                    )
-                    _latest_map[_key] = str(_rr.get("action_norm", "")).strip()
-
-                _stale_cancel_mask = _seat_hist.apply(
-                    lambda _rr: (
-                        bool(_rr.get("_is_seat_link", False))
-                        and str(_rr.get("action_norm", "")).strip() == "キャンセル"
-                        and _latest_map.get(
-                            (
-                                str(_rr.get("student_id", "")).strip(),
-                                normalize_slot(_rr.get("slot", "")),
-                            ),
-                            "キャンセル",
-                        ) != "キャンセル"
-                    ),
-                    axis=1,
-                )
-                if _stale_cancel_mask.any():
-                    ov_day = _seat_hist.loc[~_stale_cancel_mask].copy()
-                    ov_day = ov_day.drop(
-                        columns=[
-                            "_row_order",
-                            "_slot_norm2",
-                            "_is_seat_link",
-                        ],
-                        errors="ignore",
-                    )
-
+        # 共通解決後の最終取消だけを適用する。
         cancel_df = ov_day[ov_day["action_norm"] == "キャンセル"].copy()
         if not cancel_df.empty and not plan.empty:
             cancel_keys = set(zip(cancel_df["student_id"].astype(str).str.strip(), cancel_df["slot"].map(normalize_slot)))
@@ -3924,7 +3904,7 @@ def build_daily_plan_for_date(
     # d381: 座席予約連携のキャンセルを「完全に消えたように見せず」、
     # 元予定を取消線表示できる行として日次プランへ戻す。
     try:
-        _ov_src = schedule_overrides_df.copy() if isinstance(schedule_overrides_df, pd.DataFrame) else pd.DataFrame()
+        _ov_src = resolve_schedule_override_history(schedule_overrides_df)
         if not _ov_src.empty:
             for _c in ["student_id", "date", "slot", "action", "session_type", "note"]:
                 if _c not in _ov_src.columns:
@@ -23166,7 +23146,7 @@ elif page == "管理（入力）":
 
                 # キャンセル済み予定は、今日の予定からは消える。
                 # ただし月カレンダーでは「消えた理由」を見たいので、グレー行として1件だけ表示する。
-                override_month = schedule_overrides.copy()
+                override_month = resolve_schedule_override_history(schedule_overrides)
                 if not override_month.empty:
                     for c in ["student_id", "date", "slot", "action", "session_type", "note"]:
                         if c not in override_month.columns:

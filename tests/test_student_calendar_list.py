@@ -84,7 +84,17 @@ class StudentCalendarListTests(unittest.TestCase):
         self.at.button(key='monthly_student_plan_add_2026_12').click().run();self.ok()
         self.assertEqual(self.at.selectbox(key='monthly_add_student_2026_12').value,'A')
         self.at.session_state['test_keep_add']=True
+        # Choose a completely empty day from this test's private fixture.
+        # The production dialog defaults to today, which may already be booked.
+        fixture = pd.read_csv(path, dtype=str)
+        occupied_dates = set(fixture['date'])
+        free_date = next(day.date() for day in pd.date_range('2026-12-01', '2026-12-31')
+                         if day.strftime('%Y-%m-%d') not in occupied_dates)
+        next(w for w in self.at.date_input if w.label == '追加する日付').set_value(free_date).run();self.ok()
+        self.assertEqual(self.at.selectbox(key='monthly_add_student_2026_12').value,'A')
         next(b for b in self.at.button if '新規予定を一覧へ追加' in b.label).click().run();self.ok()
+        added = self.at.session_state['monthly_schedule_edit_df']
+        self.assertEqual(len(added[(added['student_id'] == 'A') & (added['date'] == free_date.isoformat())]), 1)
         self.assertEqual(len(self.at.session_state['monthly_schedule_edit_df']),6)
         self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),original)
         self.assertEqual(self.at.session_state['monthly_calendar_highlight_student_state_2026_12'],'A')
