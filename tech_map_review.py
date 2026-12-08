@@ -17,6 +17,7 @@ MESSAGES = {
     'retired_student': '退会済み生徒です。再発行・履歴確認の対象を確認してください。',
     'student_needs_review': '入会前または在籍状態に確認事項があります。',
     'no_included_technology': '掲載対象の技術がありません。',
+    'student_name_unknown': '生徒表示名を確認できません。生徒マスタを確認してください。',
     'student_unknown': '生徒マスタで対象を一意に確認できません。',
     'config_failed': '表示設定を読み込めません。',
     'events_failed': '明示記録の読込・履歴検証に失敗しました。',
@@ -39,6 +40,8 @@ def build_review(sid, student, config, frame, courses=None, *, errors=()):
     except (ValueError,TypeError,AttributeError):
         heads={};blocked.append('events_failed')
     if not student or not student.get('master_known'): blocked.append('student_unknown')
+    if student and (not str(student.get('name','')).strip() or student.get('display_name_known') is False):
+        blocked.append('student_name_unknown')
     student=student or dict(name=sid,state='マスタ未登録／履歴のみ',warning='')
     warnings=[]
     if student.get('state')=='退会': warnings.append('retired_student')
@@ -79,6 +82,7 @@ def build_review(sid, student, config, frame, courses=None, *, errors=()):
     # Canonical event order makes unrelated appends and input row ordering irrelevant.
     own_history=sorted([r for r in frame.to_dict('records') if r.get('student_id')==sid],key=lambda r:r.get('event_id','')) if hasattr(frame,'to_dict') else []
     result=dict(student_id=sid,student_display_name=student['name'],student_state=student['state'],
+                config_version=config.get('config_version') if isinstance(config,dict) else None,
                 items=[r for r in rows if r['include']],hidden_items=[r for r in rows if not r['include']],
                 warning_codes=sorted(set(warnings)),blocking_errors=sorted(set(blocked)))
     result['readiness']='BLOCKED' if blocked else 'REVIEW' if warnings else 'READY'
@@ -99,7 +103,9 @@ def load_review(directory,sid,status_display):
     student=entries.get(sid)
     if master.frame is None: errors.append('students_failed')
     if student:
-        student=dict(student,master_known=bool(normalized(master.frame).student_id.eq(sid).sum()==1))
+        matching=normalized(master.frame).loc[lambda f:f.student_id.eq(sid)]
+        student=dict(student,master_known=bool(len(matching)==1),
+                     display_name_known=bool(len(matching)==1 and matching.iloc[0]['display_name']))
     courses=read_source(root/'curriculum_courses.csv',SPECS['curriculum_courses'])
     return build_review(sid,student,config,frame,courses.frame,errors=errors)
 
@@ -120,10 +126,12 @@ def render(st,directory,sid,status_display):
         st.session_state.pop(key,None);saved=None
         st.info('設定・記録・生徒情報が変わりました。再確認してください。')
     if not saved:
+        st.session_state.pop('tech_map_generated_pdf',None)
         st.caption('確認ボタンで最新の掲載内容を確認してください。');return
     st.subheader(saved['student_display_name']+' さんのTECH MAP掲載内容')
     label={'READY':'PDF作成可能','REVIEW':'要確認','BLOCKED':'作成停止'}[saved['readiness']]
     if saved['readiness']=='BLOCKED':
+        st.session_state.pop('tech_map_generated_pdf',None)
         st.error(label)
         for code in saved['blocking_errors']: st.error(MESSAGES[code])
         return
@@ -146,3 +154,6 @@ def render(st,directory,sid,status_display):
     if saved['hidden_items']:
         with st.expander('非掲載の記録（履歴は保持）'):
             for row in saved['hidden_items']: st.write(row['technology_display_name']+' ｜ '+row['display_status'])
+
+    from tech_map_pdf_ui import render as render_pdf
+    render_pdf(st,saved,lambda: load_review(directory,sid,status_display))

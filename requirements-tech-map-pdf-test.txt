@@ -1,0 +1,3 @@
+-r requirements-tech-map-pdf.txt
+# PDF text/page checks only; not a production runtime dependency.
+pypdf==7.3.0
