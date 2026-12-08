@@ -14465,6 +14465,19 @@ if page == "閲覧":
 
                         if is_locked_done_tasks:
                             st.caption("※ 完了済みの課題は誤操作防止のためロックしています（右の⚠で解除できます）。")
+
+                        # Optional, separate recording; never part of progress persistence.
+                        if is_progress_input and curriculum_new_entry_allowed:
+                            _tm_context = (student_id, str(selected_course_id), dt.date.today().isoformat())
+                            if st.session_state.get("tech_map_progress_context") != _tm_context:
+                                st.session_state.pop("tech_map_progress_operation", None)
+                                st.session_state["tech_map_progress_context"] = _tm_context
+                            if st.button("TECH MAPへ記録", key="tech_map_progress_open"):
+                                st.session_state["tech_map_progress_operation"] = {"context": _tm_context}
+                            if st.session_state.get("tech_map_progress_operation"):
+                                from tech_map_progress import render_entry
+                                render_entry(st, DATA_DIR, student_id, selected_student_raw,
+                                             str(selected_course_id), dt.date.today())
     
     
     if sidebar_view_mode == "検定課題":
