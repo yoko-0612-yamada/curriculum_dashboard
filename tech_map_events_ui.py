@@ -68,7 +68,7 @@ def render(st,directory,sid,name,display_config,sources):
     if not known:st.warning('生徒マスタで対象を一意に確認できないため保存できません。履歴は閲覧できます。')
     flash=st.session_state.pop('tech_map_event_success',None)
     if flash:st.success(flash)
-    milestone=st.selectbox('新規記録の内容',['',*events.MILESTONE_LABELS],
+    milestone=st.selectbox('新規記録の内容',['',*events.EXPERIENCE_MILESTONES],
                            format_func=lambda x:events.MILESTONE_LABELS.get(x,'選択してください'),key=f'tm_new_milestone_{sid}_{tech}')
     exists=any(r['milestone']==milestone for r in summary['active_records'])
     if exists:st.info('すでに有効な記録があります。変更は訂正を使用してください。')

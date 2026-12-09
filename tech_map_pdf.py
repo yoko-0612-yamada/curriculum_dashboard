@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import unicodedata
+import tech_map_events as events
 
 NOTICES = (
     'TECH MAPは、これまで教室でどんな技術を学んできたかを振り返るためのものです。',
@@ -26,7 +27,7 @@ class PdfError(ValueError):
 def eligible_items(review):
     return sorted((r for r in review.get('items', [])
                    if r.get('include') is True and r.get('record_status') == 'explicit_record'
-                   and r.get('current_milestone') in ('experienced', 'intro_completed')),
+                   and r.get('current_milestone') in (*events.EXPERIENCE_MILESTONES, events.COMPLETION)),
                   key=lambda r: r['display_order'])
 
 
@@ -46,10 +47,18 @@ def prepare_pdf(confirmed, latest, *, acknowledged=False, created_on=None):
     # display_status comes from Phase C's shared presentation definition, not a PDF label table.
     fields = ('technology_id', 'technology_display_name', 'display_status', 'icon_key',
               'display_order', 'milestone_event_date', 'criteria_version', 'mapping_version')
+    projected = []
+    for r in items:
+        item = {k: r[k] for k in fields}
+        stamp = r.get('completion_stamp')
+        if stamp and r['current_milestone'] != events.COMPLETION:
+            item['display_status'] = events.MILESTONE_LABELS[r['current_milestone']]
+            item['stamp_status'] = events.MILESTONE_LABELS[events.COMPLETION]
+        projected.append(item)
     return dict(student_display_name=latest['student_display_name'],
                 created_on=(created_on or date.today()).isoformat(),
                 config_version=latest.get('config_version'),
-                items=[{k: r[k] for k in fields} for r in items], notices=list(NOTICES))
+                items=projected, notices=list(NOTICES))
 
 
 def safe_filename(name, created_on):
@@ -101,7 +110,7 @@ def generate_pdf(document, *, font_path=None):
                      '作成日：' + document['created_on'], '経験日：', ' さん'] + list(document['notices'])
             for row in items:
                 texts.extend([row['technology_display_name'], row['display_status'],
-                              row['milestone_event_date'], ICON_TEXT.get(row['icon_key'], '+')])
+                              row['milestone_event_date'], row.get('stamp_status',''), ICON_TEXT.get(row['icon_key'], '+')])
             if any(ord(c) not in font.face.charToGlyph for t in texts for c in str(t) if not c.isspace()):
                 raise PdfError('PDF用フォントに表示できない文字があります。表示名またはフォントを確認してください。')
             output = BytesIO()
@@ -138,16 +147,18 @@ def generate_pdf(document, *, font_path=None):
             card_width = (width - 68 - gap * (columns - 1)) / columns
             for index, row in enumerate(items):
                 x = 34 + (index % columns) * (card_width + gap)
-                top = 214 + (index // columns) * 155
+                top = 214 + (index // columns) * 170
                 c.setFillColor(HexColor('#FFFFFF')); c.setStrokeColor(HexColor('#D3E2E1'))
-                c.roundRect(x, height - top - 143, card_width, 143, 10, fill=1, stroke=1)
+                c.roundRect(x, height - top - 158, card_width, 158, 10, fill=1, stroke=1)
                 c.setFillColor(HexColor('#E7F2EF'))
                 c.circle(x + 25, height - top - 25, 14, fill=1, stroke=0)
                 text(ICON_TEXT.get(row['icon_key'], '+'), x + 13, top + 17, 11, 28, 1, accent)
                 text(row['technology_display_name'], x + 13, top + 46, 13, card_width - 26, 3)
                 text(row['display_status'], x + 13, top + 104, 11, card_width - 26, 1, accent)
+                if row.get('stamp_status'):
+                    text(row['stamp_status'], x + 13, top + 122, 10, card_width - 26, 1, accent)
                 if row['milestone_event_date']:
-                    text('経験日：' + row['milestone_event_date'], x + 13, top + 124, 8, card_width - 26, 1, muted)
+                    text('経験日：' + row['milestone_event_date'], x + 13, top + 143, 8, card_width - 26, 1, muted)
             c.setStrokeColor(HexColor('#D3E2E1')); c.line(34, 125, width - 34, 125)
             top = height - 109
             for notice in document['notices']:

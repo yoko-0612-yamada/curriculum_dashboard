@@ -123,7 +123,7 @@ def render_entry(st, directory, sid, name, course_id, progress_day):
         if criteria.get('approval_status') != 'approved':
             st.warning('教育基準は未承認または未設定です。先生が確認した経験として記録してください。')
         existing = {r['milestone'] for r in summary['active_records']}
-        available = [m for m in events.MILESTONE_LABELS if m not in existing]
+        available = [m for m in events.EXPERIENCE_MILESTONES if m not in existing]
         if existing:
             st.info('すでに有効な記録がある内容は再登録できません。訂正・無効化はTECH MAP専用画面で行ってください。')
         if not available:

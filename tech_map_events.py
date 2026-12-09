@@ -11,7 +11,9 @@ import pandas as pd
 from tech_map_settings import TECHNOLOGY_NAMES
 
 # Presentation only: persisted values are stable IDs, never these labels.
-MILESTONE_LABELS = {'experienced': '学んだ', 'intro_completed': '入門クリア'}
+COMPLETION = 'learning_completed'
+EXPERIENCE_MILESTONES = ('experienced', 'intro_completed')
+MILESTONE_LABELS = {'experienced': '学んだ', 'intro_completed': '入門クリア', COMPLETION: '完了（一区切り）'}
 EVENT_LABELS = {'record': '新規記録', 'correction': '訂正', 'invalidation': '無効化'}
 COLS = ['event_id','record_id','student_id','technology_id','event_type','milestone',
         'event_date','recorded_at','target_event_id','criteria_version','mapping_version',
@@ -109,14 +111,23 @@ def load(path):
         raise ValueError('TECH MAP記録を正常に読み込めません。保存を停止します：'+str(exc)) from exc
 
 
+def presentation(active):
+    """Independent stamp and experience: no rank conversion between the two."""
+    experience = next((r for r in active if r['milestone']=='intro_completed'),
+                      next((r for r in active if r['milestone']=='experienced'), None))
+    stamp = next((r for r in active if r['milestone']==COMPLETION), None)
+    labels = [MILESTONE_LABELS[r['milestone']] for r in (experience, stamp) if r]
+    return experience or stamp, stamp, ' ／ '.join(labels) or '明示記録なし'
+
+
 def aggregate(df, sid, technology_id):
     heads=resolve(df)
     valid=[r for r in heads.values() if r['student_id']==sid and r['technology_id']==technology_id
            and r['event_type']!='invalidation']
-    best=next((r for r in valid if r['milestone']=='intro_completed'),valid[0] if valid else None)
+    best, stamp, label = presentation(valid)
     return dict(student_id=sid,technology_id=technology_id,
                 milestone=best['milestone'] if best else None,
-                display_status=MILESTONE_LABELS[best['milestone']] if best else '明示記録なし',
+                display_status=label, completion_stamp=stamp,
                 event_date=best['event_date'] if best else '',
                 criteria_version=best['criteria_version'] if best else '',
                 warning='教育基準は記録時の版を参照してください' if best else '未経験とは判定しません',

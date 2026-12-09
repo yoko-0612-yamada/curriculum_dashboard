@@ -52,10 +52,12 @@ def build_review(sid, student, config, frame, courses=None, *, errors=()):
             tech=item['technology_id']
             active=[r for r in heads.values() if r['student_id']==sid and r['technology_id']==tech and r['event_type']!='invalidation']
             active.sort(key=lambda r:r['event_id'])
-            best=next((r for r in active if r['milestone']=='intro_completed'),active[0] if active else None)
+            best, stamp, label = events.presentation(active)
             flags=[]
             if not best: flags.append('no_explicit_record')
             for record in active:
+                if record['milestone']==events.COMPLETION:
+                    continue  # Teacher's closure stamp does not certify educational criteria.
                 criteria=CRITERIA.get(tech,{})
                 if not record['criteria_version'] or record['criteria_version']!=criteria.get('criteria_version'):
                     flags.append('criteria_unknown')
@@ -70,7 +72,7 @@ def build_review(sid, student, config, frame, courses=None, *, errors=()):
                      technology_display_name=item['display_name'],include=item['include'],
                      display_order=item['display_order'],icon_key=item['icon_key'],
                      current_milestone=best['milestone'] if best else None,
-                     display_status=events.MILESTONE_LABELS[best['milestone']] if best else '明示記録なし',
+                     display_status=label, completion_stamp=stamp,
                      milestone_event_date=best['event_date'] if best else '',
                      criteria_version=best['criteria_version'] if best else '',
                      mapping_version=best['mapping_version'] if best else '',

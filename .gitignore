@@ -5,3 +5,8 @@ next_stage_responses.csv*
 
 # Private TECH MAP events, backups and locks
 tech_map_events.csv*
+
+# PC-local MAP output configuration and generated PDFs
+tech_map_output.local.json*
+*.pdf
+.TECH_MAP.pdf.*.tmp
