@@ -2468,14 +2468,17 @@ def calendar_effective_rows(history_df, students_df):
     return active.loc[keep].copy()
 
 
-def monthly_count_plan(year, month, students_df, monthly_df, overrides_df, timeslots_df):
+def monthly_count_plan(year, month, students_df, monthly_df, overrides_df, timeslots_df,
+                       *, resolved_overrides_df=None):
     """回数確認専用。固定予定を展開せず、月予定と例外の表示履歴を組み立てる。"""
+    resolved = (resolve_schedule_override_history(overrides_df)
+                if resolved_overrides_df is None else resolved_overrides_df)
     start = pd.Timestamp(year=int(year), month=int(month), day=1)
     rows = []
     for day in pd.date_range(start, start + pd.offsets.MonthEnd(0)):
         plan = build_daily_plan_for_date(
             day.date(), students_df, pd.DataFrame(), monthly_df, overrides_df,
-            timeslots_df, include_inactive=True,
+            timeslots_df, include_inactive=True, resolved_overrides_df=resolved,
         )
         if not plan.empty:
             rows.append(plan)
@@ -2564,19 +2567,25 @@ def _plan_hit_active(plan_df: pd.DataFrame, sid: str, slot: str) -> pd.DataFrame
     return _active_plan_rows(_plan_hit(plan_df, sid, slot))
 
 
-def schedule_slot_conflicts(day, sid, slot, students_df, weekly_df, monthly_df, overrides_df, timeslots_df):
+def schedule_slot_conflicts(day, sid, slot, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
+                            *, resolved_overrides_df=None):
     """保存前検証専用。表示用の重複集約をせず、取消履歴を除いて返す。"""
     plan = build_daily_plan_for_date(
         day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
         include_inactive=True, preserve_conflicts=True,
+        resolved_overrides_df=resolved_overrides_df,
     )
     return _plan_hit_active(plan, str(sid).strip(), normalize_slot(slot))
 
 
 def require_unique_schedule_slot(day, sid, slot, students_df, weekly_df, monthly_df,
-                                 overrides_df, timeslots_df, *, editing_same_slot=False):
+                                 overrides_df, timeslots_df, *, editing_same_slot=False,
+                                 resolved_overrides_df=None):
     """自分自身の1件だけは許可。移動・新規は有効予定があれば停止する。"""
-    hits = schedule_slot_conflicts(day, sid, slot, students_df, weekly_df, monthly_df, overrides_df, timeslots_df)
+    hits = schedule_slot_conflicts(
+        day, sid, slot, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
+        resolved_overrides_df=resolved_overrides_df,
+    )
     if len(hits) > (1 if editing_same_slot else 0):
         kinds = "・".join(dict.fromkeys(hits["session_type"].fillna("").astype(str)))
         st.error(f"この生徒は{pd.Timestamp(day).strftime('%Y/%m/%d')} {normalize_slot(slot)}コマに、"
@@ -2584,11 +2593,13 @@ def require_unique_schedule_slot(day, sid, slot, students_df, weekly_df, monthly
         st.stop()
 
 
-def schedule_duplicate_rows(day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df):
+def schedule_duplicate_rows(day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
+                            *, resolved_overrides_df=None):
     """既存データは変更せず、有効な重複を警告用に検出する。"""
     plan = _active_plan_rows(build_daily_plan_for_date(
         day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
         include_inactive=True, preserve_conflicts=True,
+        resolved_overrides_df=resolved_overrides_df,
     ))
     return plan[plan.duplicated(["student_id", "date", "slot"], keep=False)].copy()
 
@@ -3607,6 +3618,7 @@ def build_daily_plan_for_date(
     include_inactive: bool = False,
     apply_enrollment_dates: bool = False,
     preserve_conflicts: bool = False,
+    resolved_overrides_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """
     date × student_id × slot の予定を1か所で作る共通関数。
@@ -3619,6 +3631,9 @@ def build_daily_plan_for_date(
 
     閲覧の今日の予定、未完了タスク、座席表が別々の予定ソースを見て
     食い違わないようにするための安全化。
+
+    resolved_overrides_df は同じ履歴から今回の画面再構築中に解決した結果。
+    履歴を追加・変更した場合は渡さず再解決する。渡された結果は変更しない。
     """
     weekday_map_local = ["月", "火", "水", "木", "金", "土", "日"]
 
@@ -3742,7 +3757,9 @@ def build_daily_plan_for_date(
         plan = pd.DataFrame(columns=["date", "student_id", "weekday", "slot", "session_type", "display_name", "grade", "number_of_times", "join_date", "start", "end", "note"])
 
     # 日付例外を重ねる
-    ov = resolve_schedule_override_history(schedule_overrides_df)
+    resolved = (resolve_schedule_override_history(schedule_overrides_df)
+                if resolved_overrides_df is None else resolved_overrides_df)
+    ov = resolved.copy()
     for c in ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]:
         if c not in ov.columns:
             ov[c] = ""
@@ -3904,7 +3921,7 @@ def build_daily_plan_for_date(
     # d381: 座席予約連携のキャンセルを「完全に消えたように見せず」、
     # 元予定を取消線表示できる行として日次プランへ戻す。
     try:
-        _ov_src = resolve_schedule_override_history(schedule_overrides_df)
+        _ov_src = resolved.copy()
         if not _ov_src.empty:
             for _c in ["student_id", "date", "slot", "action", "session_type", "note"]:
                 if _c not in _ov_src.columns:
@@ -22033,6 +22050,12 @@ elif page == "管理（入力）":
 
 
 
+        # この描画中だけ共有する。履歴を書き換えた仮予定や次のrerunには流用しない。
+        _calendar_resolved_overrides = (
+            resolve_schedule_override_history(schedule_overrides)
+            if monthly_view_mode == "📅 編集" else None
+        )
+
         # d330: 月カレンダーの予定をタップした時に開く試用ポップアップ
         if hasattr(st, "dialog"):
             @st.dialog("予定を編集・取消・削除")
@@ -22203,6 +22226,7 @@ elif page == "管理（入力）":
                             require_unique_schedule_slot(
                                 override_date, selected_sid, override_slot, students, student_schedule,
                                 monthly_schedule, schedule_overrides, timeslots,
+                                resolved_overrides_df=_calendar_resolved_overrides,
                                 editing_same_slot=(override_date.isoformat() == selected_date_s and normalize_slot(override_slot) == normalize_slot(selected_slot)),
                             )
                             if (override_date.isoformat() != selected_date_s
@@ -22543,6 +22567,7 @@ elif page == "管理（入力）":
                     require_unique_schedule_slot(
                         dialog_date, selected_sid, dialog_slot, students, student_schedule,
                         monthly_schedule, schedule_overrides, timeslots,
+                        resolved_overrides_df=_calendar_resolved_overrides,
                         editing_same_slot=(dialog_date.isoformat() == selected_date_s and normalize_slot(dialog_slot) == normalize_slot(selected_slot)),
                     )
                     if (dialog_date.isoformat() != selected_date_s
@@ -22948,7 +22973,11 @@ elif page == "管理（入力）":
 
                     if add_submit:
                         require_schedule_destination(students_enrollment_source, add_sid, add_date)
-                        require_unique_schedule_slot(add_date, add_sid, add_slot, students, student_schedule, monthly_schedule, schedule_overrides, timeslots)
+                        require_unique_schedule_slot(
+                            add_date, add_sid, add_slot, students, student_schedule,
+                            monthly_schedule, schedule_overrides, timeslots,
+                            resolved_overrides_df=_calendar_resolved_overrides,
+                        )
                         if not add_sid:
                             st.error("生徒を選択してください。")
                         else:
@@ -23108,6 +23137,7 @@ elif page == "管理（入力）":
                         schedule_overrides,
                         timeslots,
                         include_inactive=True,
+                        resolved_overrides_df=_calendar_resolved_overrides,
                     )
                     if _plan is None or _plan.empty:
                         continue
@@ -23159,7 +23189,7 @@ elif page == "管理（入力）":
 
                 # キャンセル済み予定は、今日の予定からは消える。
                 # ただし月カレンダーでは「消えた理由」を見たいので、グレー行として1件だけ表示する。
-                override_month = resolve_schedule_override_history(schedule_overrides)
+                override_month = _calendar_resolved_overrides.copy()
                 if not override_month.empty:
                     for c in ["student_id", "date", "slot", "action", "session_type", "note"]:
                         if c not in override_month.columns:
@@ -23290,6 +23320,7 @@ elif page == "管理（入力）":
                             _plan = calendar_month if _key == (int(target_year), int(target_month)) else monthly_count_plan(
                                 _year, _month, students_enrollment_source, monthly_schedule,
                                 schedule_overrides, timeslots,
+                                resolved_overrides_df=_calendar_resolved_overrides,
                             )
                             _count_contexts[_key] = monthly_count_data(
                                 _year, _month, students_enrollment_source, _plan, monthly_schedule,
@@ -23727,7 +23758,11 @@ elif page == "管理（入力）":
                 # 表示集約で隠れる既存重複を知らせるだけで、データは修復しない。
                 duplicate_days = []
                 for _check_day in pd.date_range(month_start, month_end):
-                    _duplicates = schedule_duplicate_rows(_check_day.date(), students, pd.DataFrame(), monthly_schedule, schedule_overrides, timeslots)
+                    _duplicates = schedule_duplicate_rows(
+                        _check_day.date(), students, pd.DataFrame(), monthly_schedule,
+                        schedule_overrides, timeslots,
+                        resolved_overrides_df=_calendar_resolved_overrides,
+                    )
                     if not _duplicates.empty:
                         duplicate_days.extend(
                             f"{r.date} / {r.student_id} / {r.slot}コマ"
