@@ -6,7 +6,7 @@ from tech_map_progress import context, candidates
 from tech_map_criteria import MAPPING_DRAFTS
 from tech_map_settings import load as load_settings
 from tech_map_review import load_review, MESSAGES
-from tech_map_update import load_output, save_output, complete_and_update, current_pdf, pdf_path
+from tech_map_update import load_output, save_output, complete_and_update, current_pdf, pdf_path, correct_date_and_update
 
 
 def render(st, directory, sid, name, course_id, day, status_display):
@@ -49,7 +49,7 @@ def render(st, directory, sid, name, course_id, day, status_display):
         downloaded = current_pdf(root, review)
         if downloaded:
             st.download_button('更新済みMAPを開く・ダウンロード', data=downloaded,
-                               file_name='TECH_MAP.pdf', mime='application/pdf', key='tm_update_download')
+                               file_name=(pdf_path(root,sid,name) if pdf_path(root,sid,name).exists() else pdf_path(root,sid)).name, mime='application/pdf', key='tm_update_download')
         elif pdf_path(root, sid).exists():
             st.info('保存済みPDFは現在の記録と一致しません。再更新が必要です。')
         if not tech: return
@@ -58,7 +58,27 @@ def render(st, directory, sid, name, course_id, day, status_display):
         st.write('対象：'+name+' さん ／ '+labels[tech])
         st.caption('対象教材：'+course_name+' ／ 確認日：'+str(day))
         st.caption('未保存の進捗は根拠に含めません。課題完了数からスタンプを判定しません。')
-        if stamp: st.info('完了スタンプは記録済みです。記録を増やさずPDFだけ更新できます。')
+        edit_key = 'tm_update_date_edit'
+        edit = st.session_state.get(edit_key)
+        if edit and (not stamp or edit != (sid, tech, stamp['event_id'])):
+            st.session_state.pop(edit_key, None); edit = None
+        if stamp:
+            st.info('完了は記録済みです。記録を増やさずPDFだけ更新できます。')
+            st.write('完了日：'+(stamp['event_date'] or '日付不明'))
+            if st.button('日付を修正', key='tm_update_edit_date'):
+                st.session_state[edit_key] = (sid, tech, stamp['event_id']); st.rerun()
+        selected_day = day
+        reason = ''
+        if not stamp or edit:
+            token = '_'.join((sid, course_id, tech, stamp['event_id'] if edit else str(day)))
+            initial = (date.fromisoformat(stamp['event_date']) if stamp['event_date'] else None) if edit else day
+            unknown = st.checkbox('日付不明', value=initial is None, key='tm_update_unknown_'+token)
+            selected_day = None if unknown else st.date_input('完了日', value=initial, key='tm_update_day_'+token)
+            if edit:
+                reason = st.text_input('訂正理由（必須）', key='tm_update_reason_'+token)
+                if st.button('日付修正を閉じる', key='tm_update_edit_close'):
+                    st.session_state.pop(edit_key,None); st.rerun()
+
         with st.expander('掲載内容・確認事項'):
             for row in review['items']:
                 if row['record_status'] == 'explicit_record': st.write(row['technology_display_name']+' ／ '+row['display_status'])
@@ -68,20 +88,37 @@ def render(st, directory, sid, name, course_id, day, status_display):
         if flash and flash['pdf_updated']:
             st.session_state.pop('tm_update_result', None)
         if flash and flash['sid'] == sid:
-            if flash['pdf_updated']: st.success(name+' さんのMAPを更新しました')
+            if flash['pdf_updated']:
+                if flash.get('action') == 'correction':
+                    st.success('完了日を修正し、'+name+' さんのPDFを更新しました')
+                elif flash.get('action') == 'record':
+                    st.success('完了を記録し、'+name+' さんのPDFを出力しました')
+                else:
+                    st.success(name+' さんのPDFを更新しました。完了記録は変更していません。')
             else:
-                st.warning('完了の記録は保存しました。PDFは更新できていません。前のPDFがある場合は残しています。')
+                if flash.get('action') == 'correction':
+                    st.warning('完了日は保存しましたが、PDFは更新できていません。前のPDFがある場合は残しています。')
+                else:
+                    st.warning('完了の記録は保存済みです。PDFは更新できていません。前のPDFがある場合は残しています。')
                 st.caption(flash['error'])
         retry = bool(stamp)
-        label = '完了スタンプを付けてMAPを更新'
+        label = '完了を記録してPDFを出力'
         if retry:
-            label = ('MAP更新を再試行' if flash and flash['sid'] == sid and not flash['pdf_updated']
-                     else 'MAPを更新')
+            label = ('PDF更新を再試行' if flash and flash['sid'] == sid and not flash['pdf_updated']
+                     else 'PDFを更新（上書き）')
+        if edit: label = '保存してPDFを更新'
         st.caption('このボタンで対象と掲載内容を確認し、この生徒のPDFだけを更新します。')
-        if st.button(label, key='tm_update_execute', type='primary'):
-            result = complete_and_update(directory, sid, tech, course_id, day, review['signature'], status_display,
-                                         retry_only=retry)
-            st.session_state['tm_update_result'] = dict(sid=sid, pdf_updated=result['pdf_updated'], error=result.get('error',''))
+        changed = edit and (str(selected_day) if selected_day else '') != stamp['event_date']
+        if st.button(label, key='tm_update_execute', type='primary', disabled=bool(changed and not reason.strip())):
+            if edit:
+                result = correct_date_and_update(directory, sid, tech, selected_day, reason, review['signature'], status_display)
+                action = 'correction' if result['date_corrected'] else 'pdf'
+                st.session_state.pop(edit_key,None)
+            else:
+                result = complete_and_update(directory, sid, tech, course_id, selected_day, review['signature'], status_display,
+                                             retry_only=retry)
+                action = 'pdf' if retry else 'record'
+            st.session_state['tm_update_result'] = dict(sid=sid, action=action, pdf_updated=result['pdf_updated'], error=result.get('error',''))
             st.rerun()
     except (ValueError, OSError, UnicodeError) as exc:
-        st.error('MAP更新を完了できませんでした：'+str(exc))
+        st.error('処理を完了できませんでした。保存結果を確認してください。PDFは更新していません：'+str(exc))

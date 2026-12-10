@@ -64,7 +64,7 @@ class UpdateTests(TestCase):
             ev.save(self.data/'tech_map_events.csv',ev.make_event('A','python',m,date.today()),lambda row:None)
         before=self.rows().copy();result=self.run_update();pd.testing.assert_frame_equal(self.rows().iloc[:2],before)
         text=''.join(p.extract_text() for p in PdfReader(BytesIO(result['data'])).pages)
-        self.assertIn('入門クリア',text);self.assertIn('完了（一区切り）',text)
+        self.assertIn('入門クリア',text);self.assertIn('完了',text)
         for hidden in ['learning_completed','intro_completed','experienced','REVIEW','これから']:self.assertNotIn(hidden,text)
     def test_correction_and_invalidation_stale_pdf(self):
         self.run_update();row=self.rows().iloc[0].to_dict()
@@ -113,7 +113,9 @@ class UpdateTests(TestCase):
         self.run_update();p=upd.pdf_path(self.out,'A')
         (self.data/'students.csv').write_text('student_id,display_name\nA,新しい架空名\nB,架空 花子\n')
         self.assertIsNone(upd.current_pdf(self.out,self.current()));self.run_update(retry=True)
-        self.assertEqual(upd.pdf_path(self.out,'A'),p)
+        self.assertNotEqual(upd.pdf_path(self.out,'A'),p)
+        self.assertEqual(upd.pdf_path(self.out,'A').parent,self.out)
+        self.assertTrue(p.exists())
     def test_corrupt_pdf_not_current(self):
         self.run_update();p=upd.pdf_path(self.out,'A');p.write_bytes(p.read_bytes().replace(b'%PDF-',b'%BAD-',1))
         self.assertIsNone(upd.current_pdf(self.out,self.current()))
@@ -121,6 +123,107 @@ class UpdateTests(TestCase):
         self.run_update();c=settings.default_config();c['technologies'][1]['display_name']='パイソン'
         settings.save(self.data/'tech_map_config/display.json',c,None)
         self.assertIsNone(upd.current_pdf(self.out,self.current()))
+
+    def correct_day(self, day, reason='完了日を訂正'):
+        return upd.correct_date_and_update(self.data,'A','python',day,reason,self.current()['signature'],status)
+    def pdf_text(self):
+        return PdfReader(BytesIO(upd.current_pdf(self.out,self.current()))).pages[0].extract_text()
+    def test_named_pdf_collision_and_case_safety(self):
+        self.run_update();a=upd.pdf_path(self.out,'A');before=(a.read_bytes(),a.stat().st_mtime_ns)
+        self.run_update('B');b=upd.pdf_path(self.out,'B')
+        self.assertEqual(a.name,'TECH_MAP_架空_花子.pdf');self.assertEqual(a.parent,self.out)
+        self.assertIn(upd.student_key('B')[:12],b.name);self.assertNotEqual(a,b)
+        self.assertEqual((a.read_bytes(),a.stat().st_mtime_ns),before)
+        self.assertEqual(upd.pdf_path(self.out,'B','架空 花子'),b)
+    def test_unmanaged_file_and_normalized_collision_preserved(self):
+        self.out.mkdir();p=self.out/'tech_map_架空_花子.PDF';p.write_bytes(b'unmanaged')
+        old=(p.read_bytes(),p.stat().st_mtime_ns);self.run_update()
+        self.assertEqual((p.read_bytes(),p.stat().st_mtime_ns),old)
+        self.assertIn(upd.student_key('A')[:12],upd.pdf_path(self.out,'A').name)
+        (self.data/'students.csv').write_text('student_id,display_name\nA,A/B\nB,A:B\n')
+        self.run_update(retry=True);self.run_update('B')
+        self.assertNotEqual(upd.pdf_path(self.out,'A'),upd.pdf_path(self.out,'B'))
+    def test_windows_safe_names(self):
+        for name in ['CON','NUL','../A\\B:<>?*|"','A. ','Ａ','A\nB']:
+            path=upd.pdf_path(self.out,'A',name)
+            self.assertEqual(path.parent,self.out);self.assertTrue(path.name.startswith('TECH_MAP_'))
+            self.assertFalse(any(c in path.name for c in '/\\:<>?*|"\n'))
+    def test_legacy_migration_keeps_previous_bytes(self):
+        self.run_update();named=upd.pdf_path(self.out,'A');legacy=upd.legacy_pdf_path(self.out,'A')
+        legacy.parent.mkdir();named.rename(legacy);before=(legacy.read_bytes(),legacy.stat().st_mtime_ns)
+        self.assertIsNotNone(upd.current_pdf(self.out,self.current()))
+        self.run_update(retry=True)
+        self.assertEqual((legacy.read_bytes(),legacy.stat().st_mtime_ns),before)
+        self.assertEqual(upd.pdf_path(self.out,'A').parent,self.out);self.assertEqual(len(self.rows()),1)
+    def test_old_completion_day_not_today_and_unknown_new_record(self):
+        result=upd.complete_and_update(self.data,'A','python','C',date(2026,1,2),self.current()['signature'],status)
+        self.assertTrue(result['pdf_updated']);self.assertEqual(self.rows().iloc[0].event_date,'2026-01-02')
+        self.assertIn('完了日：2026-01-02',self.pdf_text())
+        result=upd.complete_and_update(self.data,'B','python','C',None,self.current('B')['signature'],status)
+        text=PdfReader(BytesIO(result['data'])).pages[0].extract_text()
+        self.assertNotIn('完了日：',text);self.assertNotIn('経験日：',text)
+        self.assertEqual(self.rows().iloc[1].event_date,'')
+    def test_unknown_not_allowed_for_experience(self):
+        for milestone in ev.EXPERIENCE_MILESTONES:
+            for value in ('',None):
+                with self.assertRaises(ValueError):ev.make_event('A','python',milestone,value)
+    def test_date_correction_unknown_known_preserves_other_fields(self):
+        self.run_update();original=self.rows().iloc[0].to_dict()
+        for day in [date(2026,1,2),None,date(2026,2,3)]:
+            result=self.correct_day(day);self.assertTrue(result['pdf_updated'])
+            head=ev.resolve(self.rows())[original['record_id']]
+            self.assertEqual(head['event_date'],str(day) if day else '')
+            for k in ev.COLS:
+                if k not in ['event_id','target_event_id','event_type','event_date','reason','recorded_at']:
+                    self.assertEqual(head[k],original[k])
+            self.assertEqual(self.rows().iloc[0].to_dict(),original)
+            if day:self.assertIn('完了日：'+str(day),self.pdf_text())
+            else:self.assertNotIn('完了日：',self.pdf_text())
+        self.assertEqual(len(self.rows()),4)
+    def test_same_day_no_correction_and_reason_required(self):
+        self.run_update();before=self.rows().copy();self.correct_day(date.today(),'')
+        pd.testing.assert_frame_equal(self.rows(),before)
+        with self.assertRaises(ValueError):self.correct_day(date(2026,1,2),'')
+        pd.testing.assert_frame_equal(self.rows(),before)
+    def test_correction_pdf_failure_then_pdf_only_retry(self):
+        self.run_update();p=upd.pdf_path(self.out,'A');before=(p.read_bytes(),p.stat().st_mtime_ns)
+        with patch.object(upd,'generate_pdf',side_effect=ValueError('font')):result=self.correct_day(None)
+        self.assertFalse(result['pdf_updated']);self.assertTrue(result['date_corrected'])
+        self.assertEqual((p.read_bytes(),p.stat().st_mtime_ns),before)
+        self.assertIsNone(upd.current_pdf(self.out,self.current()));rows=self.rows().copy()
+        self.run_update(retry=True);pd.testing.assert_frame_equal(self.rows(),rows)
+        self.assertNotIn('完了日：',self.pdf_text())
+    def test_correction_save_failure_does_not_publish(self):
+        self.run_update();p=upd.pdf_path(self.out,'A');before=p.read_bytes()
+        with patch.object(ev,'save',side_effect=ValueError('save failure')),patch.object(upd,'publish') as publish:
+            with self.assertRaises(ValueError):self.correct_day(None)
+        publish.assert_not_called();self.assertEqual(p.read_bytes(),before);self.assertEqual(len(self.rows()),1)
+    def test_correction_does_not_change_other_student(self):
+        self.run_update('B');self.run_update();b=upd.pdf_path(self.out,'B');before=(b.read_bytes(),b.stat().st_mtime_ns)
+        row=self.rows().iloc[0].to_dict();self.correct_day(None)
+        self.assertEqual(self.rows().iloc[0].to_dict(),row)
+        self.assertEqual((b.read_bytes(),b.stat().st_mtime_ns),before)
+    def test_republish_keeps_record_dates(self):
+        self.run_update();self.correct_day(date(2026,1,2));rows=self.rows().copy()
+        self.run_update(retry=True);pd.testing.assert_frame_equal(self.rows(),rows)
+        self.assertIn('完了日：2026-01-02',self.pdf_text())
+    def test_completion_and_experience_have_separate_dates(self):
+        ev.save(self.data/'tech_map_events.csv',ev.make_event('A','python','experienced','2026-01-01'),lambda r:None)
+        self.run_update();self.correct_day(date(2026,2,3));text=self.pdf_text()
+        self.assertIn('経験日：2026-01-01',text);self.assertIn('完了日：2026-02-03',text)
+        self.correct_day(None);text=self.pdf_text()
+        self.assertIn('経験日：2026-01-01',text);self.assertNotIn('完了日：',text)
+    def test_permission_failure_preserves_pdf_and_explains_close(self):
+        self.run_update();p=upd.pdf_path(self.out,'A');before=(p.read_bytes(),p.stat().st_mtime_ns)
+        with patch.object(upd.os,'replace',side_effect=PermissionError('locked')):result=self.run_update(retry=True)
+        self.assertFalse(result['pdf_updated']);self.assertIn('PDFを閉じ',result['error'])
+        self.assertEqual((p.read_bytes(),p.stat().st_mtime_ns),before)
+    def test_stale_date_correction_and_future_rejected(self):
+        from datetime import timedelta
+        self.run_update();sig=self.current()['signature'];self.correct_day(None)
+        with self.assertRaises(ValueError):upd.correct_date_and_update(self.data,'A','python',date(2026,1,1),'訂正',sig,status)
+        with self.assertRaises(ValueError):self.correct_day(date.today()+timedelta(days=1))
+        self.assertEqual(len(self.rows()),2)
 
 from . import test_progress_ui as fixture
 import tech_map_update_ui as ui
@@ -142,8 +245,8 @@ class UpdateUiTests(TestCase):
         a.selectbox(key='tm_update_technology_DEMO001_DEMO_C01').set_value('python').run()
         self.assertTrue(any('テスト生徒01' in x.value and 'Python' in x.value for x in a.markdown))
         a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
-        self.assertTrue(any('MAPを更新しました' in x.value for x in a.success))
-        self.assertEqual(a.button(key='tm_update_execute').label,'MAPを更新')
+        self.assertTrue(any('PDFを' in x.value for x in a.success))
+        self.assertEqual(a.button(key='tm_update_execute').label,'PDFを更新（上書き）')
         self.assertEqual(len(ev.load(self.f.data/'tech_map_events.csv')),1)
         a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
         self.assertEqual(len(ev.load(self.f.data/'tech_map_events.csv')),1)
@@ -157,10 +260,44 @@ class UpdateUiTests(TestCase):
         with patch.object(upd,'generate_pdf',side_effect=ValueError('test font failure')):
             a.button(key='tm_update_execute').click().run()
         self.assertTrue(any('PDFは更新できていません' in x.value for x in a.warning))
-        self.assertEqual(a.button(key='tm_update_execute').label,'MAP更新を再試行')
+        self.assertEqual(a.button(key='tm_update_execute').label,'PDF更新を再試行')
         a.run();self.assertFalse(a.exception)
-        self.assertEqual(a.button(key='tm_update_execute').label,'MAP更新を再試行')
+        self.assertEqual(a.button(key='tm_update_execute').label,'PDF更新を再試行')
         a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
-        self.assertTrue(any('MAPを更新しました' in x.value for x in a.success))
-        self.assertEqual(a.button(key='tm_update_execute').label,'MAPを更新')
+        self.assertTrue(any('PDFを' in x.value for x in a.success))
+        self.assertEqual(a.button(key='tm_update_execute').label,'PDFを更新（上書き）')
         self.assertEqual(len(ev.load(self.f.data/'tech_map_events.csv')),1)
+    def test_past_date_input_and_inline_correction_flow(self):
+        a=self.launch();a.button(key='tech_map_update_open').click().run()
+        a.selectbox(key='tm_update_technology_DEMO001_DEMO_C01').set_value('python').run()
+        self.assertEqual(a.button(key='tm_update_execute').label,'完了を記録してPDFを出力')
+        field=next(x for x in a.date_input if x.key.startswith('tm_update_day_'))
+        self.assertEqual(field.value,date.today());field.set_value(date(2026,1,2)).run()
+        a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
+        self.assertTrue(any('PDFを出力しました' in x.value for x in a.success))
+        self.assertEqual(ev.load(self.f.data/'tech_map_events.csv').iloc[0].event_date,'2026-01-02')
+        a.button(key='tm_update_edit_date').click().run()
+        field=next(x for x in a.date_input if x.key.startswith('tm_update_day_'));field.set_value(date(2026,2,3)).run()
+        self.assertEqual(a.button(key='tm_update_execute').label,'保存してPDFを更新')
+        self.assertTrue(a.button(key='tm_update_execute').disabled)
+        next(x for x in a.text_input if x.key.startswith('tm_update_reason_')).set_value('日付の誤記').run()
+        a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
+        self.assertTrue(any('完了日を修正し' in x.value for x in a.success))
+        rows=ev.load(self.f.data/'tech_map_events.csv');self.assertEqual(len(rows),2)
+        self.assertEqual(rows.iloc[1].event_date,'2026-02-03')
+    def test_unknown_correction_pdf_failure_retry_ui(self):
+        a=self.launch();a.button(key='tech_map_update_open').click().run()
+        a.selectbox(key='tm_update_technology_DEMO001_DEMO_C01').set_value('python').run()
+        a.button(key='tm_update_execute').click().run()
+        a.button(key='tm_update_edit_date').click().run()
+        next(x for x in a.checkbox if x.key.startswith('tm_update_unknown_')).check().run()
+        next(x for x in a.text_input if x.key.startswith('tm_update_reason_')).set_value('正確な日付が不明').run()
+        with patch.object(upd,'generate_pdf',side_effect=ValueError('font')):
+            a.button(key='tm_update_execute').click().run()
+        self.assertFalse(a.exception)
+        self.assertTrue(any('完了日は保存しましたが' in x.value for x in a.warning))
+        self.assertEqual(a.button(key='tm_update_execute').label,'PDF更新を再試行')
+        before=ev.load(self.f.data/'tech_map_events.csv');self.assertEqual(before.iloc[-1].event_date,'')
+        a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
+        self.assertEqual(a.button(key='tm_update_execute').label,'PDFを更新（上書き）')
+        pd.testing.assert_frame_equal(before,ev.load(self.f.data/'tech_map_events.csv'))

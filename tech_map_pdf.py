@@ -10,13 +10,24 @@ import unicodedata
 import tech_map_events as events
 
 NOTICES = (
-    'TECH MAPは、これまで教室でどんな技術を学んできたかを振り返るためのものです。',
-    '技術の習熟度や能力を評価する成績表ではありません。',
+    'このマップは、教室で取り組んだ学びの記録です。',
+    '技術全般の習得を証明するものではありません。',
     'すべての項目を埋める必要もありません。',
 )
-ICON_TEXT = {'scratch': 'S', 'python': 'Py', 'unity': 'U', 'html': '<>',
-             'css': '{}', 'javascript': 'JS', 'machine_learning': 'ML',
-             'deep_learning': 'DL', 'generative_ai': 'AI'}
+SUBTITLE = 'ふれて、つくって、広がる。わたしの学びの地図'
+STAMP_NOTICE = '完了：教室で取り組んだ学びが、一区切りついたしるしです。'
+# Presentation only, adapted from prototype_tech_map/generate.py; no mapping or state rules.
+TECH_DETAILS = {
+    'scratch': ('つくって動かす', 'ブロックで作品を動かす'),
+    'python': ('つくって動かす', '文字でプログラムを作る'),
+    'unity': ('つくって動かす', '3Dやゲームを作る'),
+    'html': ('Webをつくる', 'Webページの中身を作る'),
+    'css': ('Webをつくる', 'Webページの見た目を作る'),
+    'javascript': ('Webをつくる', 'Webページに動きをつける'),
+    'machine_learning': ('AIにふれる', 'データからパターンを見つける'),
+    'deep_learning': ('AIにふれる', '画像や音の特徴を学ぶAI'),
+    'generative_ai': ('AIにふれる', 'AIと考えたり作ったりする'),
+}
 _FONT_LOCK = threading.RLock()
 
 
@@ -51,9 +62,11 @@ def prepare_pdf(confirmed, latest, *, acknowledged=False, created_on=None):
     for r in items:
         item = {k: r[k] for k in fields}
         stamp = r.get('completion_stamp')
+        item['date_label'] = events.date_label(r['current_milestone'])
         if stamp and r['current_milestone'] != events.COMPLETION:
             item['display_status'] = events.MILESTONE_LABELS[r['current_milestone']]
             item['stamp_status'] = events.MILESTONE_LABELS[events.COMPLETION]
+            item['completion_event_date'] = stamp['event_date']
         projected.append(item)
     return dict(student_display_name=latest['student_display_name'],
                 created_on=(created_on or date.today()).isoformat(),
@@ -106,11 +119,11 @@ def generate_pdf(document, *, font_path=None):
             if font_name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont(font_name, str(path)))
             font = pdfmetrics.getFont(font_name)
-            texts = [document['student_display_name'], 'TECH MAP', '学びの経験を振り返ろう',
-                     '作成日：' + document['created_on'], '経験日：', ' さん'] + list(document['notices'])
+            texts = [document['student_display_name'], 'TECH MAP', SUBTITLE, STAMP_NOTICE, 'どんな技術に出会ったかな？',
+                     'MAP更新日：' + document['created_on'], '経験日：', '完了日：', ' さん'] + list(document['notices'])
             for row in items:
                 texts.extend([row['technology_display_name'], row['display_status'],
-                              row['milestone_event_date'], row.get('stamp_status',''), ICON_TEXT.get(row['icon_key'], '+')])
+                              row['milestone_event_date'], row.get('completion_event_date',''), row.get('stamp_status',''), *TECH_DETAILS.get(row['technology_id'], ('学びの記録', ''))])
             if any(ord(c) not in font.face.charToGlyph for t in texts for c in str(t) if not c.isspace()):
                 raise PdfError('PDF用フォントに表示できない文字があります。表示名またはフォントを確認してください。')
             output = BytesIO()
@@ -118,7 +131,7 @@ def generate_pdf(document, *, font_path=None):
             c.setTitle('TECH MAP')
             c.setAuthor('LUMAI')
             width, height = A4
-            ink, accent, muted = '#253F48', '#267D83', '#50656C'
+            ink, accent, muted = '#203D44', '#287D78', '#586E73'
 
             def lines(value, size, available):
                 result, line = [], ''
@@ -136,35 +149,87 @@ def generate_pdf(document, *, font_path=None):
                 for i, line in enumerate(wrapped):
                     c.drawString(x, height - top - size - i * size * 1.4, line)
 
-            c.setFillColor(HexColor('#FAFCFB')); c.rect(0, 0, width, height, fill=1, stroke=0)
-            c.setFillColor(HexColor(accent)); c.rect(34, height - 43, 42, 4, fill=1, stroke=0)
-            text('TECH MAP', 34, 55, 26, width - 68, 1)
-            text('学びの経験を振り返ろう', 34, 96, 11, width - 68, 1, muted)
-            text(document['student_display_name'] + ' さん', 34, 124, 16, width - 68, 2)
-            text('作成日：' + document['created_on'], 34, 176, 9, width - 68, 1, muted)
-            columns = 2 if len(items) <= 6 else 3
-            gap = 12
-            card_width = (width - 68 - gap * (columns - 1)) / columns
-            for index, row in enumerate(items):
-                x = 34 + (index % columns) * (card_width + gap)
-                top = 214 + (index // columns) * 170
-                c.setFillColor(HexColor('#FFFFFF')); c.setStrokeColor(HexColor('#D3E2E1'))
-                c.roundRect(x, height - top - 158, card_width, 158, 10, fill=1, stroke=1)
-                c.setFillColor(HexColor('#E7F2EF'))
-                c.circle(x + 25, height - top - 25, 14, fill=1, stroke=0)
-                text(ICON_TEXT.get(row['icon_key'], '+'), x + 13, top + 17, 11, 28, 1, accent)
-                text(row['technology_display_name'], x + 13, top + 46, 13, card_width - 26, 3)
-                text(row['display_status'], x + 13, top + 104, 11, card_width - 26, 1, accent)
-                if row.get('stamp_status'):
-                    text(row['stamp_status'], x + 13, top + 122, 10, card_width - 26, 1, accent)
-                if row['milestone_event_date']:
-                    text('経験日：' + row['milestone_event_date'], x + 13, top + 143, 8, card_width - 26, 1, muted)
-            c.setStrokeColor(HexColor('#D3E2E1')); c.line(34, 125, width - 34, 125)
-            top = height - 109
-            for notice in document['notices']:
-                wrapped = lines(notice, 9, width - 68)
-                text(notice, 34, top, 9, width - 68, 2, muted)
-                top += len(wrapped) * 12.6 + 6
+            def line(x, top, x2, top2, color='#CEDBD9', weight=.8):
+                c.setStrokeColor(HexColor(color)); c.setLineWidth(weight)
+                c.line(x, height-top, x2, height-top2)
+
+            def circle(x, top, radius, fill, stroke=None):
+                c.setFillColor(HexColor(fill)); c.setStrokeColor(HexColor(stroke or fill))
+                c.circle(x, height-top, radius, fill=1, stroke=1)
+
+            def rect(x, top, w, h, fill='#FFFFFF', stroke='#CEDBD9', radius=10):
+                c.setFillColor(HexColor(fill)); c.setStrokeColor(HexColor(stroke)); c.setLineWidth(.7)
+                c.roundRect(x, height-top-h, w, h, radius, fill=1, stroke=1)
+
+            def icon(x, top, key):
+                # Reuse the prototype's simple offline vector artwork, keyed by icon_key.
+                light = '#ECF5F2'
+                circle(x, top, 24, light)
+                def ln(a, b, d, e): line(x+a, top+b, x+d, top+e, accent, 1.8)
+                if key in ('scratch', 'unity'):
+                    rect(x-16, top-10, 32, 20, light, accent, 6)
+                    ln(-11,0,-3,0); ln(-7,-4,-7,4)
+                    circle(x+8,top-3,1.7,accent); circle(x+12,top+3,1.7,accent)
+                elif key in ('python', 'javascript'):
+                    text('{ }', x-16, top-17, 22, 38, 1, accent)
+                elif key in ('html', 'css'):
+                    rect(x-16, top-13, 32, 26, light, accent, 3); ln(-16,-6,16,-6)
+                    if key == 'html': text('</>', x-12, top-3, 12, 30, 1, accent)
+                    else:
+                        for dx, color in [(-8,accent),(1,'#E0B35B'),(10,'#7795B4')]:
+                            circle(x+dx,top+4,3,color)
+                elif key in ('machine_learning', 'deep_learning'):
+                    nodes=[(-13,-9),(-13,9),(0,0),(13,-9),(13,9)]
+                    for a,b in [(0,2),(1,2),(2,3),(2,4)]: ln(*nodes[a],*nodes[b])
+                    for a,b in nodes: circle(x+a,top+b,3,light,accent)
+                else:
+                    for a,b,d,e in [(0,-15,0,15),(-15,0,15,0),(-9,-9,9,9),(-9,9,9,-9)]: ln(a,b,d,e)
+                    circle(x,top,4,light,accent)
+
+            def badge(value, x, top, stamp=False):
+                bg, fg = ('#E5F2EF', accent) if stamp else ('#EAF0F8', '#486A91')
+                rect(x, top, 96, 22, bg, bg, 11)
+                text(value, x+8, top+4, 8.5, 80, 1, fg)
+
+            c.setFillColor(HexColor('#FFFFFF')); c.rect(0,0,width,height,fill=1,stroke=0)
+            c.setFillColor(HexColor(accent)); c.setFont('Helvetica-Bold',9)
+            c.drawString(36,height-34,'LEARNING JOURNEY')
+            c.setFillColor(HexColor(ink)); c.setFont('Helvetica-Bold',30)
+            c.drawString(36,height-75,'TECH MAP')
+            text(SUBTITLE,36,86,12,width-72,1)
+            text(document['student_display_name']+' さん',36,113,12,330,2)
+            text('MAP更新日：'+document['created_on'],410,116,8,width-446,1,muted)
+            line(36,150,width-36,150)
+            text('どんな技術に出会ったかな？',36,164,12,width-72,1)
+            text(STAMP_NOTICE,36,188,9,width-72,1,muted)
+            card_width = (width-72-16)/3
+            # Keep configured order, including mixed-category rows, without inflating sparse maps.
+            for start in range(0,len(items),3):
+                group = items[start:start+3]
+                categories = list(dict.fromkeys(TECH_DETAILS.get(r['technology_id'],('学びの記録',''))[0] for r in group))
+                top = 239 + (start//3)*163
+                text(' ／ '.join(categories),36,top-22,10,width-72,1,accent)
+                for col,row in enumerate(group):
+                    x=36+col*(card_width+8)
+                    rect(x,top,card_width,130)
+                    icon(x+32,top+33,row['icon_key'])
+                    is_stamp = row['display_status'] == events.MILESTONE_LABELS[events.COMPLETION]
+                    badge(row['display_status'],x+65,top+15,is_stamp)
+                    if row.get('stamp_status'): badge(row['stamp_status'],x+65,top+40,True)
+                    name_size=12 if len(row['technology_display_name'])>8 else 15
+                    text(row['technology_display_name'],x+12,top+66,name_size,card_width-24,1)
+                    text(TECH_DETAILS.get(row['technology_id'],('',''))[1],x+12,top+90,8.5,card_width-24,1,muted)
+                    dates = []
+                    if row['milestone_event_date']:
+                        dates.append(row.get('date_label','経験日')+'：'+row['milestone_event_date'])
+                    if row.get('completion_event_date'):
+                        dates.append('完了日：'+row['completion_event_date'])
+                    line(x+12,top+107,x+card_width-12,top+107,'#ECF5F2')
+                    for i,value in enumerate(dates):
+                        text(value,x+12,top+(111 if len(dates)>1 else 116)+i*9,6.5 if len(dates)>1 else 7.5,card_width-24,1,muted)
+            for i,notice in enumerate(document['notices']):
+                text(notice,36,737+i*17,9,width-72,1,muted)
+            text('01',width-49,811,9,20,1,muted)
             c.showPage(); c.save()
             data = output.getvalue()
             if not data.startswith(b'%PDF-') or not data.rstrip().endswith(b'%%EOF'):

@@ -142,6 +142,41 @@ class PdfTests(TestCase):
         self.assertEqual(len(reader.pages), 1)
         for name in settings.TECHNOLOGY_NAMES.values(): self.assertIn(name, reader.pages[0].extract_text())
 
+    def test_practical_prototype_text_and_independent_stamps(self):
+        self.rows.append(events.make_event('A', 'python', events.COMPLETION, '2026-12-01'))
+        text = PdfReader(BytesIO(pdf.generate_pdf(self.document()))).pages[0].extract_text()
+        self.assertEqual(text.splitlines()[0], 'LEARNING JOURNEY')
+        self.assertNotIn('LUMAI', text)
+        for value in [pdf.SUBTITLE, pdf.STAMP_NOTICE, 'MAP更新日：', 'つくって動かす',
+                      '文字でプログラムを作る', '学んだ', '完了', *pdf.NOTICES]:
+            self.assertIn(value, text)
+        for value in ['PROTOTYPE', '正式基準', '架空データ・デザイン試作', '挑戦中', 'これから']:
+            self.assertNotIn(value, text)
+
+    def test_sparse_cards_keep_same_positions_as_nine(self):
+        def positions(ids):
+            self.rows = [events.make_event('A', t, events.COMPLETION, '2026-12-01') for t in ids]
+            page = PdfReader(BytesIO(pdf.generate_pdf(self.document()))).pages[0]
+            found = {}
+            def visit(text, cm, tm, font, size):
+                if text.strip() in ('Scratch', 'Python'): found[text.strip()] = (tm[4], tm[5], size)
+            page.extract_text(visitor_text=visit)
+            return found
+        sparse = positions(['scratch', 'python'])
+        self.assertEqual(len(sparse), 2)
+        self.assertEqual(sparse, positions(list(settings.TECHNOLOGY_NAMES)))
+
+    def test_nine_cards_with_both_labels_and_custom_order(self):
+        self.rows = [events.make_event('A', t, events.COMPLETION, '2026-12-01') for t in settings.TECHNOLOGY_NAMES]
+        self.rows += [events.make_event('A', t, 'intro_completed', '2026-11-01') for t in settings.TECHNOLOGY_NAMES]
+        for i, item in enumerate(self.config['technologies']): item['display_order'] = 9-i
+        reader = PdfReader(BytesIO(pdf.generate_pdf(self.document())))
+        self.assertEqual(len(reader.pages), 1)
+        text = reader.pages[0].extract_text()
+        self.assertEqual(text.count('入門クリア'), 9)
+        self.assertEqual(text.splitlines().count('完了'), 9)
+        self.assertLess(text.index('生成AI'), text.index('Scratch'))
+
     def test_label_definition_change(self):
         with patch.dict(events.MILESTONE_LABELS, experienced='学習した'):
             text = PdfReader(BytesIO(pdf.generate_pdf(self.document()))).pages[0].extract_text()

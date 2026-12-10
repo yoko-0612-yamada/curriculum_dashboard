@@ -49,7 +49,7 @@ def render(st,directory,sid,name,display_config,sources):
     tech=st.selectbox('記録・確認する技術',list(labels),format_func=labels.get,key='tech_map_event_technology')
     summary=events.aggregate(df,sid,tech)
     st.write('現在の明示記録：'+summary['display_status'])
-    if summary['event_date']:st.caption('経験日：'+summary['event_date'])
+    if summary['event_date']:st.caption(events.date_label(summary['milestone'])+'：'+summary['event_date'])
     else:st.caption(summary['warning'])
     criteria=CRITERIA.get(tech,{})
     if criteria:
@@ -76,7 +76,7 @@ def render(st,directory,sid,name,display_config,sources):
         st.session_state[state_key]=dict(student_id=sid,technology_id=tech,milestone=milestone,event_type='record',source=None,token=events.uuid4().hex)
         st.rerun()
     for record in summary['active_records']:
-        st.write(events.MILESTONE_LABELS[record['milestone']]+' ／ 経験日：'+record['event_date'])
+        st.write(events.MILESTONE_LABELS[record['milestone']]+' ／ '+events.date_label(record['milestone'])+'：'+(record['event_date'] or '日付不明'))
         if record['note']:st.write(record['note'])
         c1,c2=st.columns(2)
         for col,typ,label in [(c1,'correction','訂正'),(c2,'invalidation','無効化')]:
@@ -91,10 +91,12 @@ def render(st,directory,sid,name,display_config,sources):
         else:
             if typ=='invalidation':
                 st.warning('この記録と訂正履歴全体を通常表示から外します。削除はしません。無効化の取消は未実装です。')
-                st.write('経験日：'+source['event_date'])
-                day=date.fromisoformat(source['event_date']);course=source['source_course_id'];tasks=json.loads(source['source_task_ids']);note=source['note']
+                st.write(events.date_label(milestone)+'：'+(source['event_date'] or '日付不明'))
+                day=date.fromisoformat(source['event_date']) if source['event_date'] else None;course=source['source_course_id'];tasks=json.loads(source['source_task_ids']);note=source['note']
             else:
-                day=st.date_input('経験日',value=date.fromisoformat(source['event_date']) if source else date.today(),key='tm_date_'+token)
+                unknown = milestone==events.COMPLETION and st.checkbox('日付不明', value=bool(source and not source['event_date']),key='tm_unknown_'+token)
+                initial = date.fromisoformat(source['event_date']) if source and source['event_date'] else (None if source else date.today())
+                day=None if unknown else st.date_input(events.date_label(milestone),value=initial,key='tm_date_'+token)
                 master=sources['curriculum_courses'].frame
                 choices=[''] if master is None else ['']+list(dict.fromkeys(master.course_id.astype(str)))
                 original=source['source_course_id'] if source else ''
@@ -112,12 +114,12 @@ def render(st,directory,sid,name,display_config,sources):
                 tasks=st.multiselect('参考課題（任意）',available,default=defaults,format_func=lambda x:task_names.get(x,x),key='tm_tasks_'+token+'_'+course)
                 note=st.text_area('補足（先生が確認した経験）',value=source['note'] if source else '',key='tm_note_'+token)
             reason=st.text_input('理由（必須）',key='tm_reason_'+token) if typ!='record' else ''
-            st.info(f'{name} さん ／ {labels[tech]} ／ {day.isoformat()} ／ {events.MILESTONE_LABELS[milestone]} を{events.EVENT_LABELS[typ]}します')
+            st.info(f'{name} さん ／ {labels[tech]} ／ {day.isoformat() if day else '日付不明'} ／ {events.MILESTONE_LABELS[milestone]} を{events.EVENT_LABELS[typ]}します')
             confirmed=st.checkbox('対象生徒・技術・内容を確認しました',key='tm_confirm_'+token)
             reasons=[]
             if not confirmed:reasons.append('対象と内容の確認にチェックしてください')
             if typ!='record' and not reason.strip():reasons.append('理由を入力してください')
-            if day>date.today():reasons.append('未来の経験日は記録できません')
+            if day and day>date.today():reasons.append('未来の'+events.date_label(milestone)+'は記録できません')
             if not known:reasons.append('生徒マスタを確認してください')
             if reasons:st.caption('保存前に確認：'+' ／ '.join(reasons))
             if st.button('この内容で保存',key='tm_save_'+token,disabled=bool(reasons),type='primary'):
@@ -147,7 +149,7 @@ def render(st,directory,sid,name,display_config,sources):
             invalid=heads[rid]['event_type']=='invalidation'
             st.write('記録：'+events.MILESTONE_LABELS[chain.iloc[0].milestone]+(' ／ 無効化済み' if invalid else ''))
             for row in chain.to_dict('records'):
-                st.write(events.EVENT_LABELS[row['event_type']]+' ／ 経験日：'+row['event_date']+' ／ 保存日時：'+row['recorded_at'])
+                st.write(events.EVENT_LABELS[row['event_type']]+' ／ '+events.date_label(row['milestone'])+'：'+(row['event_date'] or '日付不明')+' ／ 記録日時：'+row['recorded_at'])
                 if row['note']:st.write('補足：'+row['note'])
                 if row['reason']:st.write('理由：'+row['reason'])
                 st.caption('基準：'+(row['criteria_version'] or '未設定')+' ／ mapping：'+(row['mapping_version'] or '未設定'))

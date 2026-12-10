@@ -13,7 +13,7 @@ from tech_map_settings import TECHNOLOGY_NAMES
 # Presentation only: persisted values are stable IDs, never these labels.
 COMPLETION = 'learning_completed'
 EXPERIENCE_MILESTONES = ('experienced', 'intro_completed')
-MILESTONE_LABELS = {'experienced': '学んだ', 'intro_completed': '入門クリア', COMPLETION: '完了（一区切り）'}
+MILESTONE_LABELS = {'experienced': '学んだ', 'intro_completed': '入門クリア', COMPLETION: '完了'}
 EVENT_LABELS = {'record': '新規記録', 'correction': '訂正', 'invalidation': '無効化'}
 COLS = ['event_id','record_id','student_id','technology_id','event_type','milestone',
         'event_date','recorded_at','target_event_id','criteria_version','mapping_version',
@@ -27,7 +27,7 @@ def make_event(student_id, technology_id, milestone, event_date, *, source=None,
     row = dict.fromkeys(COLS, '')
     row.update(event_id=uuid4().hex, record_id=uuid4().hex, student_id=student_id,
                technology_id=technology_id, event_type=event_type, milestone=milestone,
-               event_date=str(event_date), recorded_at=datetime.now(timezone.utc).isoformat(),
+               event_date='' if event_date is None and milestone == COMPLETION else str(event_date), recorded_at=datetime.now(timezone.utc).isoformat(),
                criteria_version=criteria_version, mapping_version=mapping_version,
                source_course_id=source_course_id, source_task_ids=json.dumps(list(source_task_ids),ensure_ascii=False),
                note=note, reason=reason, schema_version='1')
@@ -51,10 +51,11 @@ def validate_event(row):
     if row['milestone'] not in MILESTONE_LABELS: raise ValueError('不明な記録内容です')
     if row['event_type'] not in EVENT_LABELS: raise ValueError('不明な操作です')
     try:
-        if date.fromisoformat(row['event_date']).isoformat()!=row['event_date']: raise ValueError()
+        if not (row['milestone'] == COMPLETION and row['event_date'] == ''):
+            if date.fromisoformat(row['event_date']).isoformat()!=row['event_date']: raise ValueError()
         timestamp=datetime.fromisoformat(row['recorded_at'])
         if timestamp.tzinfo is None: raise ValueError()
-    except ValueError as exc: raise ValueError('経験日・保存日時が不正です') from exc
+    except ValueError as exc: raise ValueError('日付・記録日時が不正です') from exc
     try: tasks=json.loads(row['source_task_ids'])
     except (ValueError,TypeError) as exc: raise ValueError('課題ID一覧の形式が不正です') from exc
     if (not isinstance(tasks,list) or any(not isinstance(x,str) or not x.strip() for x in tasks)
@@ -173,7 +174,7 @@ def save(path,row,validate_context):
             head=heads.get(row['record_id'])
             if head is None or head['event_id']!=row['target_event_id'] or head['event_type']=='invalidation':
                 raise ValueError('訂正・無効化が競合しました。再読込して最新状態を確認してください')
-        if date.fromisoformat(row['event_date'])>date.today(): raise ValueError('未来の経験日は記録できません')
+        if row['event_date'] and date.fromisoformat(row['event_date'])>date.today(): raise ValueError('未来の'+date_label(row['milestone'])+'は記録できません')
         validate_context(row)
         result=pd.concat([current,pd.DataFrame([row],columns=COLS)],ignore_index=True)
         resolve(result)
@@ -183,3 +184,7 @@ def save(path,row,validate_context):
             raise ValueError('保存後確認が一致しません。再登録せず管理者へ確認してください')
         return True
     finally: lock.unlink()
+
+
+def date_label(milestone):
+    return '完了日' if milestone == COMPLETION else '経験日'

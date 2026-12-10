@@ -3,12 +3,13 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import tech_map_events as events
 from tech_map_events_ui import validate_context
 from tech_map_review import load_review
-from tech_map_pdf import prepare_pdf, generate_pdf
+from tech_map_pdf import prepare_pdf, generate_pdf, safe_filename
 
 MARKER = b'\n%LUMAI-MAP '
 
@@ -62,8 +63,45 @@ def student_key(sid):
     return hashlib.sha256(sid.encode('utf-8')).hexdigest()
 
 
-def pdf_path(root, sid):
+def legacy_pdf_path(root, sid):
     return Path(root)/student_key(sid)/'TECH_MAP.pdf'
+
+
+def _metadata(path):
+    if path.is_symlink() or not path.is_file(): return None
+    try:
+        data = path.read_bytes()
+        content, metadata = data.rsplit(MARKER, 1)
+        meta = json.loads(metadata)
+        if (not isinstance(meta, dict) or not content.startswith(b'%PDF-')
+                or meta.get('digest') != hashlib.sha256(content).hexdigest()): return None
+        return meta
+    except (ValueError, UnicodeError): return None
+
+
+def _owned(path, sid):
+    meta = _metadata(path)
+    return bool(meta and meta.get('student_key') == student_key(sid))
+
+
+def _name_key(value):
+    # Match Windows/macOS case-insensitive and Unicode-normalized filename collisions.
+    return unicodedata.normalize('NFKC', value).casefold()
+
+
+def pdf_path(root, sid, name=None):
+    root = Path(root)
+    files = list(root.iterdir()) if root.exists() else []
+    if name is None:
+        owned = [p for p in files if p.suffix.lower()=='.pdf' and _owned(p, sid)]
+        return max(owned, key=lambda p:p.stat().st_mtime_ns) if owned else legacy_pdf_path(root,sid)
+    base = safe_filename(name, '2000-01-01').removesuffix('_20000101.pdf')
+    for suffix in ('', '_'+student_key(sid)[:12], '_'+student_key(sid)):
+        candidate = root/(base+suffix+'.pdf')
+        occupied = [p for p in files if _name_key(p.name)==_name_key(candidate.name)]
+        if not occupied: return candidate
+        if len(occupied)==1 and _owned(occupied[0],sid): return occupied[0]
+    raise ValueError('PDFファイル名が競合しています。既存ファイルは上書きしていません。')
 
 
 def pack_pdf(data, review):
@@ -77,11 +115,14 @@ def pack_pdf(data, review):
 
 def current_pdf(root, review):
     """Never present an old PDF as current after correction/invalidation/config changes."""
-    path = pdf_path(root, review['student_id'])
+    desired = pdf_path(root, review['student_id'], review['student_display_name'])
+    path = desired if desired.exists() else pdf_path(root, review['student_id'])
     try: data = path.read_bytes()
     except FileNotFoundError: return None
     try:
-        content, metadata = data.rsplit(MARKER, 1); meta = json.loads(metadata)
+        meta = _metadata(path)
+        if meta is None: return None
+        content, metadata = data.rsplit(MARKER, 1)
         if (review['readiness'] == 'BLOCKED' or meta['signature'] != review['signature']
                 or meta['student_key'] != student_key(review['student_id'])
                 or meta['digest'] != hashlib.sha256(content).hexdigest()): return None
@@ -96,9 +137,7 @@ def publish(directory, sid, status_display):
     review = load_review(directory, sid, status_display)
     document = prepare_pdf(review, review, acknowledged=True)
     data = pack_pdf(generate_pdf(document), review)
-    path = pdf_path(root, sid)
-    # Reject symlink destinations rather than overwriting another student's file.
-    if path.parent.is_symlink() or path.is_symlink(): raise ValueError('保存先リンクは使用できません。')
+    if root.is_symlink(): raise ValueError('保存先リンクは使用できません。')
     lock = Path(directory)/'tech_map_events.csv.lock'
     try: fd = os.open(lock, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
     except FileExistsError as exc: raise ValueError('別の記録保存中です。MAP更新を再試行してください。') from exc
@@ -107,8 +146,17 @@ def publish(directory, sid, status_display):
         latest = load_review(directory, sid, status_display)
         if latest['signature'] != review['signature'] or load_output(directory) != root:
             raise ValueError('内容が変更されました。再確認してMAPを更新してください。')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_bytes(path, data)
+        root.mkdir(parents=True, exist_ok=True)
+        output_lock = root/'.tech_map_publish.lock'
+        try: output_fd = os.open(output_lock, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
+        except FileExistsError as exc: raise ValueError('別のPDF更新中です。再試行してください。') from exc
+        try:
+            os.close(output_fd)
+            path = pdf_path(root, sid, review['student_display_name'])
+            atomic_bytes(path, data)
+        except PermissionError as exc:
+            raise ValueError('PDFを置き換えられません。PDFを閉じ、保存先の権限を確認して再試行してください。前のPDFは残しています。') from exc
+        finally: output_lock.unlink()
     finally: lock.unlink()
     return dict(path=path, data=data, review=review)
 
@@ -137,3 +185,35 @@ def complete_and_update(directory, sid, tech, course_id, day, expected_signature
         return dict(record_saved=True, pdf_updated=True, **result)
     except (ValueError, OSError, UnicodeError) as exc:
         return dict(record_saved=True, pdf_updated=False, error=str(exc))
+
+
+def correct_date_and_update(directory, sid, tech, day, reason, expected_signature, status_display):
+    """Append a date-only correction, preserving evidence and the original event forever."""
+    before = load_review(directory, sid, status_display)
+    if before['signature'] != expected_signature or before['readiness']=='BLOCKED':
+        raise ValueError('対象または内容が変更されています。再確認してください。')
+    if load_output(directory) is None: raise ValueError('先にPDF保存先を設定してください。')
+    item = next((r for r in before['items'] if r['technology_id']==tech), None)
+    stamp = item.get('completion_stamp') if item else None
+    if not stamp: raise ValueError('有効な完了記録がありません。再確認してください。')
+    value = '' if day is None else str(day)
+    changed = value != stamp['event_date']
+    if changed:
+        if not reason.strip(): raise ValueError('訂正理由を入力してください。')
+        row = dict(stamp)
+        row.update(event_id=events.uuid4().hex, target_event_id=stamp['event_id'],
+                   event_type='correction', event_date=value, reason=reason,
+                   recorded_at=events.datetime.now(events.timezone.utc).isoformat())
+        def validate(row):
+            # Date-only correction keeps historical evidence even if its master was retired.
+            identity = dict(row, source_course_id='', source_task_ids='[]')
+            validate_context(directory, identity)
+            latest = load_review(directory, sid, status_display)
+            if latest['signature']!=expected_signature or latest['readiness']=='BLOCKED':
+                raise ValueError('対象または内容が変更されています。再確認してください。')
+        events.save(Path(directory)/'tech_map_events.csv', row, validate)
+    try:
+        return dict(record_saved=True, date_corrected=changed, pdf_updated=True,
+                    **publish(directory, sid, status_display))
+    except (ValueError, OSError, UnicodeError) as exc:
+        return dict(record_saved=True, date_corrected=changed, pdf_updated=False, error=str(exc))

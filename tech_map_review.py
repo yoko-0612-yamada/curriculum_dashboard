@@ -141,7 +141,9 @@ def render(st,directory,sid,status_display):
     for row in saved['items']:
         with st.container(border=True):
             st.write(ICONS.get(row['icon_key'],'🧭')+' '+row['technology_display_name']+' ｜ '+row['display_status'])
-            if row['milestone_event_date']: st.caption('経験日：'+row['milestone_event_date'])
+            if row['milestone_event_date']: st.caption(events.date_label(row['current_milestone'])+'：'+row['milestone_event_date'])
+            stamp = row.get('completion_stamp')
+            if stamp and row['current_milestone'] != events.COMPLETION: st.caption('完了日：'+(stamp['event_date'] or '日付不明'))
             if row['record_status']=='no_explicit_record': st.caption('要確認：明示記録はありません。未経験を意味しません。')
     if saved['warning_codes']:
         with st.expander('要確認事項',expanded=True):
@@ -151,7 +153,7 @@ def render(st,directory,sid,status_display):
         for row in saved['items']:
             st.write(row['technology_display_name'])
             for record in row['active_records']:
-                st.write('経験日：'+record['event_date']+' ／ 保存日時：'+record['recorded_at'])
+                st.write(events.date_label(record['milestone'])+'：'+(record['event_date'] or '日付不明')+' ／ 記録日時：'+record['recorded_at'])
                 st.json(record)
     if saved['hidden_items']:
         with st.expander('非掲載の記録（履歴は保持）'):

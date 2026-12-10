@@ -115,7 +115,7 @@ def render_entry(st, directory, sid, name, course_id, progress_day):
         summary = events.aggregate(events.load(Path(directory)/'tech_map_events.csv'), sid, tech)
         st.write('現在のTECH MAP記録：'+summary['display_status'])
         if summary['event_date']:
-            st.caption('経験日：'+summary['event_date'])
+            st.caption(events.date_label(summary['milestone'])+'：'+summary['event_date'])
         flash = st.session_state.pop('tech_map_progress_success', None)
         if flash:
             st.success(flash)
