@@ -65,3 +65,14 @@ class EventUiTests(TestCase):
         a.run();self.ok(a)
         self.assertTrue(any('更新済み' in x.value for x in a.warning))
         self.assertFalse(any(str(b.key).startswith('tm_save_') for b in a.button))
+
+    def test_completion_confirmation_known_and_unknown_date(self):
+        row=ev.make_event('DEMO001','python',ev.COMPLETION,'2026-01-02')
+        ev.save(self.path,row,lambda r:None)
+        a=self.launch()
+        a.selectbox(key='tech_map_event_technology').set_value('python').run()
+        self.widget(a,'button','tm_correction_').click().run();self.ok(a)
+        self.assertTrue(any('2026-01-02' in x.value and '訂正します' in x.value for x in a.info))
+        self.widget(a,'checkbox','tm_unknown_').check().run();self.ok(a)
+        self.assertTrue(any('日付不明' in x.value and '訂正します' in x.value for x in a.info))
+        self.assertEqual(ev.load(self.path).to_dict('records'),[row])

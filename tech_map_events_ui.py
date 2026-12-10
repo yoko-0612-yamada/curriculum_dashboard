@@ -114,7 +114,8 @@ def render(st,directory,sid,name,display_config,sources):
                 tasks=st.multiselect('参考課題（任意）',available,default=defaults,format_func=lambda x:task_names.get(x,x),key='tm_tasks_'+token+'_'+course)
                 note=st.text_area('補足（先生が確認した経験）',value=source['note'] if source else '',key='tm_note_'+token)
             reason=st.text_input('理由（必須）',key='tm_reason_'+token) if typ!='record' else ''
-            st.info(f'{name} さん ／ {labels[tech]} ／ {day.isoformat() if day else '日付不明'} ／ {events.MILESTONE_LABELS[milestone]} を{events.EVENT_LABELS[typ]}します')
+            day_display = day.isoformat() if day else '日付不明'
+            st.info(f'{name} さん ／ {labels[tech]} ／ {day_display} ／ {events.MILESTONE_LABELS[milestone]} を{events.EVENT_LABELS[typ]}します')
             confirmed=st.checkbox('対象生徒・技術・内容を確認しました',key='tm_confirm_'+token)
             reasons=[]
             if not confirmed:reasons.append('対象と内容の確認にチェックしてください')
