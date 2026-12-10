@@ -15010,6 +15010,12 @@ if page == "閲覧":
             # 🎓 検定 合格登録（B方式）
             #   ※ 合格判定は kentei_results.csv のみ（Single Source of Truth）
             # =========================================================
+            if st.button("検定MAPを開く", key="kentei_map_open"):
+                st.session_state["pending_page"] = "管理（入力）"
+                st.session_state["pending_admin_section"] = "🏅 検定MAP"
+                st.session_state["certification_student"] = str(student_id)
+                st.rerun()
+
             with st.expander("🎓 検定 合格登録（B方式）", expanded=True):
                 # kentei_results.csv を合格判定の唯一の正にする
                 results_df = _view_kentei_results.copy()
@@ -15969,6 +15975,7 @@ elif page == "管理（入力）":
     admin_section_options = [
         "🗓️ 月スケジュール",
         "🎫 検定予定登録",
+        "🏅 検定MAP",
         "📥 振替インボックス",
         "🤖 Bot匿名CSV",
         "🪑 座席予約同期CSV",
@@ -16014,6 +16021,10 @@ elif page == "管理（入力）":
     # ---------------------------
     if admin_section != "🗓️ 月スケジュール":
         render_app_navigation(None)
+
+    if admin_section == "🏅 検定MAP":
+        from certification_map_ui import render as render_certification_map
+        render_certification_map(st, DATA_DIR, student_status_display)
 
     if admin_section == "🧭 TECH MAP確認":
         from tech_map import render as render_tech_map

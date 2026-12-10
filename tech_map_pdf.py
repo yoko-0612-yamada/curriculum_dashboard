@@ -109,6 +109,17 @@ def generate_pdf(document, *, font_path=None):
     No application data reads, network access, output files, or state inference.
     Explicit font paths allow the same renderer to be used on Mac and Windows.
     """
+    items = document.get('items', [])
+    if not items:
+        raise PdfError('PDF掲載件数を確認してください。')
+    if any(r.get('technology_id') not in TECHNOLOGY_NAMES for r in items):
+        raise PdfError('未登録の技術が含まれています。掲載内容を再確認してください。')
+    return render_cards(document, font_path=font_path)
+
+
+def render_cards(document, *, font_path=None, title='TECH MAP', subtitle=SUBTITLE,
+                 prompt='どんな技術に出会ったかな？', stamp_notice=STAMP_NOTICE):
+    """Shared drawing only; callers validate their own IDs and source records."""
     try:
         from reportlab.pdfgen import canvas
         from reportlab.lib.pagesizes import A4
@@ -118,10 +129,7 @@ def generate_pdf(document, *, font_path=None):
     except ImportError as exc:
         raise PdfError('PDF生成ライブラリが未導入です。管理者にReportLabの導入を確認してください。') from exc
     items = document.get('items', [])
-    if not items:
-        raise PdfError('PDF掲載件数を確認してください。')
-    if any(r.get('technology_id') not in TECHNOLOGY_NAMES for r in items):
-        raise PdfError('未登録の技術が含まれています。掲載内容を再確認してください。')
+    if not items: raise PdfError('PDF掲載件数を確認してください。')
     path = _font_path(font_path)
     # ReportLab's font registry and subset resources are shared; serialize PDF builds.
     with _FONT_LOCK:
@@ -130,17 +138,17 @@ def generate_pdf(document, *, font_path=None):
             if font_name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont(font_name, str(path)))
             font = pdfmetrics.getFont(font_name)
-            texts = [document['student_display_name'], 'TECH MAP', SUBTITLE, STAMP_NOTICE, 'どんな技術に出会ったかな？',
+            texts = [document['student_display_name'], title, subtitle, stamp_notice, prompt,
                      'MAP更新日：' + document['created_on'], '経験日：', '完了日：', ' さん'] + list(document['notices'])
             for row in items:
                 texts.extend([row['technology_display_name'], row['display_status'],
                               row['milestone_event_date'], row.get('completion_event_date',''), row.get('stamp_status',''),
-                              row.get('category',''), row.get('description',''), *row.get('component_lines',[])])
+                              row.get('category',''), row.get('description',''), row.get('date_label','経験日')+'：', *row.get('component_lines',[])])
             if any(ord(c) not in font.face.charToGlyph for t in texts for c in str(t) if not c.isspace()):
                 raise PdfError('PDF用フォントに表示できない文字があります。表示名またはフォントを確認してください。')
             output = BytesIO()
             c = canvas.Canvas(output, pagesize=A4, invariant=1, pageCompression=1)
-            c.setTitle('TECH MAP')
+            c.setTitle(title)
             c.setAuthor('LUMAI')
             width, height = A4
             ink, accent, muted = '#203D44', '#287D78', '#586E73'
@@ -173,30 +181,30 @@ def generate_pdf(document, *, font_path=None):
                 c.setFillColor(HexColor(fill)); c.setStrokeColor(HexColor(stroke)); c.setLineWidth(.7)
                 c.roundRect(x, height-top-h, w, h, radius, fill=1, stroke=1)
 
-            def icon(x, top, key):
+            def icon(x, top, key, color=accent):
                 # Reuse the prototype's simple offline vector artwork, keyed by icon_key.
                 light = '#ECF5F2'
                 circle(x, top, 24, light)
-                def ln(a, b, d, e): line(x+a, top+b, x+d, top+e, accent, 1.8)
+                def ln(a, b, d, e): line(x+a, top+b, x+d, top+e, color, 1.8)
                 if key in ('scratch', 'unity'):
-                    rect(x-16, top-10, 32, 20, light, accent, 6)
+                    rect(x-16, top-10, 32, 20, light, color, 6)
                     ln(-11,0,-3,0); ln(-7,-4,-7,4)
-                    circle(x+8,top-3,1.7,accent); circle(x+12,top+3,1.7,accent)
+                    circle(x+8,top-3,1.7,color); circle(x+12,top+3,1.7,color)
                 elif key in ('python', 'javascript'):
-                    text('{ }', x-16, top-17, 22, 38, 1, accent)
+                    text('{ }', x-16, top-17, 22, 38, 1, color)
                 elif key in ('html', 'css', 'html_css'):
-                    rect(x-16, top-13, 32, 26, light, accent, 3); ln(-16,-6,16,-6)
-                    if key in ('html','html_css'): text('</>', x-12, top-3, 12, 30, 1, accent)
+                    rect(x-16, top-13, 32, 26, light, color, 3); ln(-16,-6,16,-6)
+                    if key in ('html','html_css'): text('</>', x-12, top-3, 12, 30, 1, color)
                     else:
-                        for dx, color in [(-8,accent),(1,'#E0B35B'),(10,'#7795B4')]:
+                        for dx, color in [(-8,color),(1,'#E0B35B'),(10,'#7795B4')]:
                             circle(x+dx,top+4,3,color)
                 elif key in ('machine_learning', 'deep_learning'):
                     nodes=[(-13,-9),(-13,9),(0,0),(13,-9),(13,9)]
                     for a,b in [(0,2),(1,2),(2,3),(2,4)]: ln(*nodes[a],*nodes[b])
-                    for a,b in nodes: circle(x+a,top+b,3,light,accent)
+                    for a,b in nodes: circle(x+a,top+b,3,light,color)
                 else:
                     for a,b,d,e in [(0,-15,0,15),(-15,0,15,0),(-9,-9,9,9),(-9,9,9,-9)]: ln(a,b,d,e)
-                    circle(x,top,4,light,accent)
+                    circle(x,top,4,light,color)
 
             def badge(value, x, top, stamp=False):
                 bg, fg = ('#E5F2EF', accent) if stamp else ('#EAF0F8', '#486A91')
@@ -208,13 +216,13 @@ def generate_pdf(document, *, font_path=None):
                 c.setFillColor(HexColor(accent)); c.setFont('Helvetica-Bold',9)
                 c.drawString(36,height-34,'LEARNING JOURNEY')
                 c.setFillColor(HexColor(ink)); c.setFont('Helvetica-Bold',30)
-                c.drawString(36,height-75,'TECH MAP')
-                text(SUBTITLE,36,86,12,width-72,1)
+                c.drawString(36,height-75,title)
+                text(subtitle,36,86,12,width-72,1)
                 text(document['student_display_name']+' さん',36,113,12,330,2)
                 text('MAP更新日：'+document['created_on'],410,116,8,width-446,1,muted)
                 line(36,150,width-36,150)
-                text('どんな技術に出会ったかな？',36,164,12,width-72,1)
-                text(STAMP_NOTICE,36,188,9,width-72,1,muted)
+                text(prompt,36,164,12,width-72,1)
+                text(stamp_notice,36,188,9,width-72,1,muted)
 
             card_width = (width-72-16)/3
             categories = {}
@@ -250,12 +258,12 @@ def generate_pdf(document, *, font_path=None):
                     for col,row in enumerate(group):
                         x=36+col*(card_width+8)
                         rect(x,top,card_width,row_height)
-                        icon(x+32,top+33,row['icon_key'])
+                        icon(x+32,top+33,row['icon_key'],row.get('icon_color',accent))
                         if row.get('component_lines'):
                             pass  # Origin-specific statuses below; no combined completion claim.
-                        else:
+                        elif row['display_status']:
                             is_stamp = row['display_status'] == events.MILESTONE_LABELS[events.COMPLETION]
-                            badge(row['display_status'],x+65,top+15,is_stamp)
+                            badge(row['display_status'],x+65,top+15,row.get('is_stamp',is_stamp))
                             if row.get('stamp_status'): badge(row['stamp_status'],x+65,top+40,True)
                         name_size=12 if len(row['technology_display_name'])>8 else 15
                         text(row['technology_display_name'],x+12,top+66,name_size,card_width-24,1)

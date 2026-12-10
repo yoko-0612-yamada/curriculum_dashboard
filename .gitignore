@@ -10,3 +10,8 @@ tech_map_events.csv*
 tech_map_output.local.json*
 *.pdf
 .TECH_MAP.pdf.*.tmp
+
+# Private additional certification results and transient publication files
+additional_certification_results.csv*
+.CERTIFICATION_MAP_*.tmp
+.certification_publish.lock
