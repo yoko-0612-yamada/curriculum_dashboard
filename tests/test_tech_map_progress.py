@@ -94,14 +94,28 @@ class EntryTests(TestCase):
     def widget(self,a,kind,prefix):return next(x for x in getattr(a,kind) if str(x.key).startswith(prefix))
     def test_closed_entrance_no_io(self):
         with patch.object(entry,'context',side_effect=AssertionError('must be lazy')),patch.object(events,'load',side_effect=AssertionError('must be lazy')):
-            a=self.launch();self.assertTrue(a.button(key='tech_map_progress_open'))
+            a=self.launch();self.assertTrue(a.button(key='tech_map_update_open'))
+            self.assertFalse(any(b.key=='tech_map_progress_open' for b in a.button))
         self.assertFalse(self.path.exists())
+    def legacy_ui(self):
+        # Preserve coverage of the retained Phase E API without restoring its daily entrance.
+        from streamlit.testing.v1 import AppTest
+        code = """import streamlit as st
+from datetime import date
+from tech_map_progress import render_entry
+if 'legacy_initialized' not in st.session_state:
+    st.session_state['legacy_initialized']=True
+    st.session_state['tech_map_progress_operation']={'context':('DEMO001','DEMO_C01',str(date.today()))}
+render_entry(st,DATA,'DEMO001','テスト生徒01（架空）','DEMO_C01',date.today())
+""".replace('DATA',repr(str(self.data)))
+        a=AppTest.from_string(code,default_timeout=40).run();self.ok(a);return a
+
     def test_full_progress_save_then_record(self):
         a=self.launch()
         a.selectbox(key='curr_state_DEMO001_DEMO_C01_DEMO_T01').set_value('完了').run()
         next(b for b in a.button if b.label=='💾 保存（カリキュラム課題）').click().run()
         self.ok(a);self.assertFalse(self.path.exists())
-        a.button(key='tech_map_progress_open').click().run();self.ok(a)
+        a=self.legacy_ui();self.ok(a)
         self.assertTrue(any('対象：テスト生徒01' in x.value for x in a.markdown))
         self.widget(a,'selectbox','tm_progress_milestone_').set_value('experienced').run()
         self.widget(a,'multiselect','tm_progress_tasks_').set_value(['DEMO_T01']).run()
@@ -113,12 +127,12 @@ class EntryTests(TestCase):
         self.assertNotIn('experienced',self.widget(a,'selectbox','tm_progress_milestone_').options)
         self.assertFalse(any('experienced' in str(x.value) for x in a.markdown))
     def test_mapping_missing_ui(self):
-        self.maps.clear();a=self.launch();a.button(key='tech_map_progress_open').click().run();self.ok(a)
+        self.maps.clear();a=self.launch();a=self.legacy_ui();self.ok(a)
         self.assertTrue(any('対応が未設定' in x.value for x in a.info));self.assertFalse(self.path.exists())
         self.assertFalse(any(str(x.key).startswith('tm_progress_save_') for x in a.button))
     def test_unsaved_task_not_offered(self):
         a=self.launch();a.selectbox(key='curr_state_DEMO001_DEMO_C01_DEMO_T01').set_value('完了').run()
-        a.button(key='tech_map_progress_open').click().run();self.ok(a)
+        a=self.legacy_ui();self.ok(a)
         self.assertTrue(any('保存済みの完了課題がありません' in x.value for x in a.info));self.assertFalse(self.path.exists())
     def test_saved_scope_filters_other_student_day_course_and_personal(self):
         self.progress()
@@ -131,12 +145,12 @@ class EntryTests(TestCase):
         _,tasks=entry.context(self.data,'DEMO001','DEMO_C01',self.day)
         self.assertEqual(list(tasks),['DEMO_T01'])
     def test_close_does_not_save(self):
-        self.progress();a=self.launch();a.button(key='tech_map_progress_open').click().run()
+        self.progress();a=self.launch();a=self.legacy_ui()
         a.button(key='tm_progress_close').click().run();self.ok(a)
         self.assertFalse(any(str(x.key).startswith('tm_progress_save_') for x in a.button));self.assertFalse(self.path.exists())
     def test_multi_technology_ui(self):
         self.maps.update(mapping('scratch'));self.progress();a=self.launch()
-        a.button(key='tech_map_progress_open').click().run();self.ok(a)
+        a=self.legacy_ui();self.ok(a)
         self.assertEqual(a.selectbox(key='tm_progress_technology').options,['Scratch','Python'])
         a.selectbox(key='tm_progress_technology').set_value('python').run();self.ok(a)
         self.assertEqual(a.session_state['tech_map_progress_operation']['technology'],'python')

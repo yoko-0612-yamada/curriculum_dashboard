@@ -103,19 +103,20 @@ def save(path,config,expected_signature):
         lock.unlink()
 
 
-def render_settings(st,path):
+def render_settings(st,path,*,feedback=None):
     """Return validated saved configuration, not the unsaved editor contents."""
+    feedback=st if feedback is None else feedback
     st.caption('全生徒共通の表示設定。表示OFFは非掲載にするだけで、学習記録は変更しません。')
     try: config,signature=load(path)
     except (ValueError,OSError) as exc:
-        st.error(str(exc));return None
+        feedback.error(str(exc));return None
     st.caption(f"表示設定：schema {config['schema_version']} ／ config version {config['config_version']}")
     if signature is None: st.caption('表示設定は未保存です。8つの掲載候補と、旧HTML／CSSの掲載設定を保持する初期値を使用しています。')
     draft_key='tech_map_display_draft'
     if draft_key not in st.session_state:
         st.session_state[draft_key]={'config':deepcopy(config),'signature':signature,'token':uuid4().hex}
     draft=st.session_state[draft_key]
-    if signature!=draft['signature']:st.warning('他の操作で設定が変わりました。保存前に再読込してください。')
+    if signature!=draft['signature']:feedback.warning('他の操作で設定が変わりました。保存前に再読込してください。')
     if st.button('表示設定を再読込（未保存の設定編集を破棄）',key='tm_config_reload'):
         st.session_state.pop(draft_key,None);st.rerun()
     prefix='tm_config_'+draft['token']+'_'
@@ -146,8 +147,8 @@ def render_settings(st,path):
         submitted=st.form_submit_button('全生徒共通の表示設定を保存')
     if submitted:
         try:save(path,edited,draft['signature'])
-        except (ValueError,OSError) as exc:st.error('設定を保存できません：'+str(exc))
+        except (ValueError,OSError) as exc:feedback.error('設定を保存できません：'+str(exc))
         else:
             st.session_state.pop(draft_key,None);st.session_state['tech_map_config_saved']=True;st.rerun()
-    if st.session_state.pop('tech_map_config_saved',False):st.success('表示設定を保存し、再読込を確認しました。')
+    if st.session_state.pop('tech_map_config_saved',False):feedback.success('表示設定を保存し、再読込を確認しました。')
     return config

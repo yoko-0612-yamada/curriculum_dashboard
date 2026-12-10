@@ -198,33 +198,38 @@ def group_technologies(facts, mapping=TECHNOLOGIES):
 
 def render(st,directory,status_display,resolve_history_ids,active_task_mask):
     st.subheader('TECH MAP確認')
-    st.caption('既存の学習事実は読取専用です。先生の明示記録とは分けて確認します。記録なしは未経験を意味しません。')
+    main=st.container()
+    feedback=main.container()
+    details=st.container()
     from tech_map_settings import render_settings
     from tech_map_criteria import CRITERIA, MAPPING_DRAFTS, candidate_courses
-    with st.expander('TECH MAP表示設定（全生徒共通）'):
-        display_config=render_settings(st,Path(directory)/'tech_map_config'/'display.json')
+    with details:
+        st.subheader('詳細・管理')
+        with st.expander('TECH MAP表示設定（全生徒共通）'):
+            display_config=render_settings(st,Path(directory)/'tech_map_config'/'display.json',feedback=feedback)
     sources=read_sources(directory)
-    with st.expander('Scratch／Pythonの教育基準・mapping（未承認）'):
-        st.caption('この欄は教育基準案の確認用です。自動判定・mapping承認は行いません。')
-        for key,criteria in CRITERIA.items():
-            st.write(key+' ／ '+criteria['criteria_version']+' ／ 教育基準案・未承認')
-            st.write('体験した：'+'、'.join(criteria['experienced']))
-            st.write('入門クリア候補：'+'、'.join(criteria['intro_completed']))
-            st.caption('mapping：未設定・未承認 ／ '+MAPPING_DRAFTS[key]['mapping_version'])
-        master=sources['curriculum_courses']
-        if master.frame is None:
-            st.warning('教材マスタを確認できないため、候補調査はできません。')
-        else:
-            candidates=candidate_courses(master.frame)
-            if candidates:
-                st.dataframe(pd.DataFrame(candidates),hide_index=True)
-                st.warning('名称からの候補です。教材本文・課題内容を確認するまで正式mappingにしません。')
-            else:st.info('Scratch／Pythonの名称候補を確認できません。教材本文・課題内容と対応IDの確認が必要です。')
-    with st.expander('データ読込状態'):
-        st.dataframe(pd.DataFrame([{'ファイル':k+'.csv','状態':LOAD_LABELS[v.state],'確認事項':v.error} for k,v in sources.items()]),hide_index=True)
+    with details:
+        with st.expander('Scratch／Pythonの教育基準・mapping（未承認）'):
+            st.caption('この欄は教育基準案の確認用です。自動判定・mapping承認は行いません。')
+            for key,criteria in CRITERIA.items():
+                st.write(key+' ／ '+criteria['criteria_version']+' ／ 教育基準案・未承認')
+                st.write('体験した：'+'、'.join(criteria['experienced']))
+                st.write('入門クリア候補：'+'、'.join(criteria['intro_completed']))
+                st.caption('mapping：未設定・未承認 ／ '+MAPPING_DRAFTS[key]['mapping_version'])
+            master=sources['curriculum_courses']
+            if master.frame is None:
+                st.warning('教材マスタを確認できないため、候補調査はできません。')
+            else:
+                candidates=candidate_courses(master.frame)
+                if candidates:
+                    st.dataframe(pd.DataFrame(candidates),hide_index=True)
+                    st.warning('名称からの候補です。教材本文・課題内容を確認するまで正式mappingにしません。')
+                else:st.info('Scratch／Pythonの名称候補を確認できません。教材本文・課題内容と対応IDの確認が必要です。')
+        with st.expander('データ読込状態'):
+            st.dataframe(pd.DataFrame([{'ファイル':k+'.csv','状態':LOAD_LABELS[v.state],'確認事項':v.error} for k,v in sources.items()]),hide_index=True)
     for name,source in sources.items():
         if source.frame is None:
-            st.warning(f'{name}.csv：{LOAD_LABELS[source.state]}。記録なしとして扱いません。')
+            feedback.warning(f'{name}.csv：{LOAD_LABELS[source.state]}。記録なしとして扱いません。')
     # Include event-only students without guessing an absent master identity.
     import tech_map_events as events
     try:
@@ -232,76 +237,81 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask):
         option_sources=dict(sources,tech_map_events=Source('ok',event_frame))
     except (ValueError,OSError,UnicodeError): option_sources=sources
     entries=student_options(option_sources,status_display,date.today())
-    if not entries: st.info('確認できる生徒IDがありません。読込状態を確認してください。'); return
-    ids=sorted(entries,key=lambda x:(entries[x]['state']!='在籍',entries[x]['name'],x))
-    if st.session_state.get('tech_map_student') not in ids: st.session_state['tech_map_student']=ids[0]
-    sid=st.selectbox('確認する生徒',ids,format_func=lambda x:f"{entries[x]['name']}（{x}）／{entries[x]['state']}",key='tech_map_student')
-    if entries[sid]['warning']: st.warning(entries[sid]['warning'])
-    from tech_map_review import render as render_review
-    render_review(st,directory,sid,status_display)
+    with main:
+        if not entries: st.info('確認できる生徒IDがありません。読込状態を確認してください。'); return
+        ids=sorted(entries,key=lambda x:(entries[x]['state']!='在籍',entries[x]['name'],x))
+        if st.session_state.get('tech_map_student') not in ids: st.session_state['tech_map_student']=ids[0]
+        duplicate_names={v['name'] for v in entries.values() if sum(x['name']==v['name'] for x in entries.values())>1}
+        sid=st.selectbox('確認する生徒',ids,format_func=lambda x:entries[x]['name']+(f"（{x}）" if entries[x]['name'] in duplicate_names else '')+' ／ '+entries[x]['state'],key='tech_map_student')
+        if entries[sid]['warning']: st.warning(entries[sid]['warning'])
+        from tech_map_review import render as render_review
+        render_review(st,directory,sid,status_display,details=details)
     from tech_map_events_ui import render as render_events
-    render_events(st,directory,sid,entries[sid]['name'],display_config,sources)
-    with st.expander('既存進捗事実（参考情報）'):
-        st.subheader('既存学習記録の事実確認')
-        st.write('既存進捗からのTECH MAP状態：未判定（自動判定しません）')
-        st.caption('完了・skip数は残存する記録のtask ID数です。現在の有効課題数とは対象範囲が異なり、進捗率にはしません。')
-        try: facts=extract_facts(sources,sid,resolve_history_ids,active_task_mask)
-        except ValueError as exc:
-            st.error(str(exc)+'。通常教材の事実集計を停止しました。')
-            facts=None
-        def show_course(row):
-            st.markdown(f"**{row['course_name']}（{row['course_id']}）**")
-            state='確認不能' if row['current_active'] is None else 'active' if row['current_active'] else 'inactive'
-            st.write('現在の教材状態：'+state+' ／ '+row['record_label'])
-            st.write(f"現在の有効課題数：{row['active_task_count'] if row['active_task_count'] is not None else '確認不能'} ／ 完了課題数：{row['completed_task_count']} ／ skip課題数：{row['skipped_task_count']}")
-            st.write('完了task ID：'+(', '.join(row['completed_task_ids']) or 'なし'))
-            st.write('skip task ID：'+(', '.join(row['skipped_task_ids']) or 'なし'))
-            st.write('教材完了登録：'+('あり／'+', '.join(row['course_done_dates']) if row['has_course_done'] else 'なし'))
-            st.write('教材スキップ記録：'+('あり／'+', '.join(row['course_skip_dates']) if row['has_course_skip'] else 'なし'))
-            st.caption('教材完了登録は先生が明示登録した記録です。TECH MAPの修了判定ではありません。')
-            st.write(f"最古の課題完了日：{row['first_completion_date'] or '未記録'} ／ 最新：{row['last_completion_date'] or '未記録'} ／ 個別課題：{'あり' if row['has_individual_tasks'] else 'なし'}")
-            if row['history_resolution']: st.caption('教材履歴の対応：'+'、'.join(row['history_resolution']))
-            for issue in row['unresolved_flags']: st.warning('要確認：'+issue)
-            with st.expander('根拠の記録：'+row['course_id']):
-                for name,records in row['sources'].items():
-                    st.caption(name+'.csv（_source_rowはデータ行番号）')
-                    if records: st.dataframe(pd.DataFrame(records),hide_index=True)
-                    else: st.write('該当行なし')
-        if facts is not None:
-            for issue in facts['issues']: st.warning('要確認：'+issue)
-            for key,label in [('unresolved_history','教材ID未解決の履歴'),('unassigned_progress','教材IDが空の課題記録'),('other_history','course done／skip以外の履歴（自動解釈しません）')]:
-                if facts[key]:
-                    with st.expander(label): st.dataframe(pd.DataFrame(facts[key]),hide_index=True)
-            st.caption('技術mappingは試験用の枠のみです。正式な教材割当は未設定です。')
-            if display_config is None:
-                st.warning('表示設定を適用できません。技術別表示は停止し、教材の事実だけ表示します。')
-                groups,unmapped=[],facts['courses']
-            else:
-                mapping=[dict(technology_id=item['technology_id'],technology_name=item['display_name'],
-                              display_order=item['display_order'],course_ids=())
-                         for item in effective_technologies(display_config) if item['include']]
-                groups,unmapped=group_technologies(facts,mapping)
-                hidden=[item['display_name'] for item in display_config['technologies'] if not item['include']]
-                if hidden:
-                    with st.expander('表示対象外の技術（記録は削除しません）'):st.write('、'.join(hidden))
-            for group in groups:
-                with st.expander(group['technology_name']+' ／ TECH MAP状態：未判定'):
-                    if not group['course_ids']: st.info('関連教材は未設定です。')
-                    if group['missing_course_ids']: st.warning('対応教材を確認できません：'+', '.join(group['missing_course_ids']))
-                    for row in group['courses']: show_course(row)
-            with st.expander(f'TECH MAP未設定教材（{len(unmapped)}件）'):
-                for row in unmapped: show_course(row)
-        with st.expander('検定・サブ課題：補助根拠候補（技術へ統合しません）'):
-            st.caption('保存された値を表示します。練習の完了を合格としたり、補助記録からTECH MAP状態を決めたりしません。')
-            for name in SPECS:
-                if not name.startswith(('kentei_','sub_','student_sub_')): continue
-                source=sources[name]
-                st.write(name+'.csv：'+LOAD_LABELS[source.state])
-                if source.frame is None: continue
-                frame=normalized(source.frame)
-                if 'student_id' in frame:
-                    mask=frame.student_id.eq(sid)
-                    if name=='kentei_tasks': mask=mask|frame.student_id.eq('')
-                    frame=frame[mask]
-                if frame.empty: st.caption('該当記録なし')
-                else: st.dataframe(frame,hide_index=True)
+    with details:
+        with st.expander('記録の追加・履歴・訂正・無効化',expanded=bool(st.session_state.get('tech_map_event_operation'))):
+            render_events(st,directory,sid,entries[sid]['name'],display_config,sources,feedback=feedback)
+    with details:
+        with st.expander('既存進捗事実（参考情報）'):
+            st.subheader('既存学習記録の事実確認')
+            st.write('既存進捗からのTECH MAP状態：未判定（自動判定しません）')
+            st.caption('完了・skip数は残存する記録のtask ID数です。現在の有効課題数とは対象範囲が異なり、進捗率にはしません。')
+            try: facts=extract_facts(sources,sid,resolve_history_ids,active_task_mask)
+            except ValueError as exc:
+                feedback.error(str(exc)+'。通常教材の事実集計を停止しました。')
+                facts=None
+            def show_course(row):
+                st.markdown(f"**{row['course_name']}（{row['course_id']}）**")
+                state='確認不能' if row['current_active'] is None else 'active' if row['current_active'] else 'inactive'
+                st.write('現在の教材状態：'+state+' ／ '+row['record_label'])
+                st.write(f"現在の有効課題数：{row['active_task_count'] if row['active_task_count'] is not None else '確認不能'} ／ 完了課題数：{row['completed_task_count']} ／ skip課題数：{row['skipped_task_count']}")
+                st.write('完了task ID：'+(', '.join(row['completed_task_ids']) or 'なし'))
+                st.write('skip task ID：'+(', '.join(row['skipped_task_ids']) or 'なし'))
+                st.write('教材完了登録：'+('あり／'+', '.join(row['course_done_dates']) if row['has_course_done'] else 'なし'))
+                st.write('教材スキップ記録：'+('あり／'+', '.join(row['course_skip_dates']) if row['has_course_skip'] else 'なし'))
+                st.caption('教材完了登録は先生が明示登録した記録です。TECH MAPの修了判定ではありません。')
+                st.write(f"最古の課題完了日：{row['first_completion_date'] or '未記録'} ／ 最新：{row['last_completion_date'] or '未記録'} ／ 個別課題：{'あり' if row['has_individual_tasks'] else 'なし'}")
+                if row['history_resolution']: st.caption('教材履歴の対応：'+'、'.join(row['history_resolution']))
+                for issue in row['unresolved_flags']: st.warning('要確認：'+issue)
+                with st.expander('根拠の記録：'+row['course_id']):
+                    for name,records in row['sources'].items():
+                        st.caption(name+'.csv（_source_rowはデータ行番号）')
+                        if records: st.dataframe(pd.DataFrame(records),hide_index=True)
+                        else: st.write('該当行なし')
+            if facts is not None:
+                for issue in facts['issues']: st.warning('要確認：'+issue)
+                for key,label in [('unresolved_history','教材ID未解決の履歴'),('unassigned_progress','教材IDが空の課題記録'),('other_history','course done／skip以外の履歴（自動解釈しません）')]:
+                    if facts[key]:
+                        with st.expander(label): st.dataframe(pd.DataFrame(facts[key]),hide_index=True)
+                st.caption('技術mappingは試験用の枠のみです。正式な教材割当は未設定です。')
+                if display_config is None:
+                    st.warning('表示設定を適用できません。技術別表示は停止し、教材の事実だけ表示します。')
+                    groups,unmapped=[],facts['courses']
+                else:
+                    mapping=[dict(technology_id=item['technology_id'],technology_name=item['display_name'],
+                                  display_order=item['display_order'],course_ids=())
+                             for item in effective_technologies(display_config) if item['include']]
+                    groups,unmapped=group_technologies(facts,mapping)
+                    hidden=[item['display_name'] for item in display_config['technologies'] if not item['include']]
+                    if hidden:
+                        with st.expander('表示対象外の技術（記録は削除しません）'):st.write('、'.join(hidden))
+                for group in groups:
+                    with st.expander(group['technology_name']+' ／ TECH MAP状態：未判定'):
+                        if not group['course_ids']: st.info('関連教材は未設定です。')
+                        if group['missing_course_ids']: st.warning('対応教材を確認できません：'+', '.join(group['missing_course_ids']))
+                        for row in group['courses']: show_course(row)
+                with st.expander(f'TECH MAP未設定教材（{len(unmapped)}件）'):
+                    for row in unmapped: show_course(row)
+            with st.expander('検定・サブ課題：補助根拠候補（技術へ統合しません）'):
+                st.caption('保存された値を表示します。練習の完了を合格としたり、補助記録からTECH MAP状態を決めたりしません。')
+                for name in SPECS:
+                    if not name.startswith(('kentei_','sub_','student_sub_')): continue
+                    source=sources[name]
+                    st.write(name+'.csv：'+LOAD_LABELS[source.state])
+                    if source.frame is None: continue
+                    frame=normalized(source.frame)
+                    if 'student_id' in frame:
+                        mask=frame.student_id.eq(sid)
+                        if name=='kentei_tasks': mask=mask|frame.student_id.eq('')
+                        frame=frame[mask]
+                    if frame.empty: st.caption('該当記録なし')
+                    else: st.dataframe(frame,hide_index=True)

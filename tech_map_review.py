@@ -130,7 +130,8 @@ def load_review(directory,sid,status_display):
     return build_review(sid,student,config,frame,courses.frame,errors=errors)
 
 
-def render(st,directory,sid,status_display):
+def render(st,directory,sid,status_display,*,details=None):
+    detail_container=st if details is None else details
     key='tech_map_confirmed_review'
     pressed=st.button('TECH MAP内容を確認',key='tm_review_confirm',disabled=not sid,use_container_width=True)
     saved=st.session_state.get(key)
@@ -157,6 +158,7 @@ def render(st,directory,sid,status_display):
         return
     st.success(label) if saved['readiness']=='READY' else st.info(label)
     for row in saved['items']:
+        if row['record_status']=='no_explicit_record': continue
         with st.container(border=True):
             st.write(ICONS.get(row['icon_key'],'🧭')+' '+row['technology_display_name']+' ｜ '+row['display_status'])
             details=row.get('components') or [row]
@@ -166,20 +168,25 @@ def render(st,directory,sid,status_display):
                 stamp = detail.get('completion_stamp')
                 if stamp and detail['current_milestone'] != events.COMPLETION:
                     st.caption(prefix+'完了日：'+(stamp['event_date'] or '日付不明'))
-            if row['record_status']=='no_explicit_record': st.caption('要確認：明示記録はありません。未経験を意味しません。')
+    unrecorded=[row['technology_display_name'] for row in saved['items'] if row['record_status']=='no_explicit_record']
+    if unrecorded:
+        with st.expander('明示記録のない項目'):
+            st.write('、'.join(unrecorded))
+            st.caption('記録なしは未経験を意味しません。PDFには掲載しません。')
     if saved['warning_codes']:
         with st.expander('要確認事項',expanded=True):
             for code in saved['warning_codes']: st.write('・'+MESSAGES[code])
-    with st.expander('先生向け詳細（根拠・保存日時）'):
-        st.caption('訂正・無効化・記録履歴は下の「TECH MAP 明示記録」で対象技術を選んで確認できます。')
-        for row in saved['items']:
-            st.write(row['technology_display_name'])
-            for record in row['active_records']:
-                st.write(events.date_label(record['milestone'])+'：'+(record['event_date'] or '日付不明')+' ／ 記録日時：'+record['recorded_at'])
-                st.json(record)
-    if saved['hidden_items']:
-        with st.expander('非掲載の記録（履歴は保持）'):
-            for row in saved['hidden_items']: st.write(row['technology_display_name']+' ｜ '+row['display_status'])
-
     from tech_map_pdf_ui import render as render_pdf
     render_pdf(st,saved,lambda: load_review(directory,sid,status_display))
+
+    with detail_container:
+        with st.expander('先生向け詳細（根拠・保存日時）'):
+            st.caption('訂正・無効化・記録履歴は詳細・管理の「記録の追加・履歴・訂正・無効化」で対象技術を選んで確認できます。')
+            for row in saved['items']:
+                st.write(row['technology_display_name'])
+                for record in row['active_records']:
+                    st.write(events.date_label(record['milestone'])+'：'+(record['event_date'] or '日付不明')+' ／ 記録日時：'+record['recorded_at'])
+                    st.json(record)
+        if saved['hidden_items']:
+            with st.expander('非掲載の記録（履歴は保持）'):
+                for row in saved['hidden_items']: st.write(row['technology_display_name']+' ｜ '+row['display_status'])

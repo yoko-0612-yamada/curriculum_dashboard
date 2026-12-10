@@ -34,16 +34,16 @@ def validate_context(directory, row):
                 raise ValueError('根拠課題が不明、または別生徒の個別課題です')
 
 
-def render(st,directory,sid,name,display_config,sources):
+def render(st,directory,sid,name,display_config,sources,*,feedback=None):
+    feedback=st if feedback is None else feedback
     directory=Path(directory);path=directory/'tech_map_events.csv'
     st.subheader('TECH MAP 明示記録')
-    st.caption('先生が確認した学習経験を記録します。下の既存学習事実とは別の記録です。能力評価ではありません。')
+    st.caption('記録の追加や訂正を行います。過去の履歴は保持します。')
     if display_config is None:
-        st.warning('表示設定を確認できないため、明示記録操作を停止します。');return
+        feedback.warning('表示設定を確認できないため、明示記録操作を停止します。');return
     try: df=events.load(path);heads=events.resolve(df)
     except (ValueError,OSError,UnicodeError) as exc:
-        st.error(str(exc));return
-    if not path.exists(): st.caption('明示記録ファイルは未作成です。最初の保存時に作成します。')
+        feedback.error(str(exc));return
     technologies=effective_technologies(display_config)
     labels={r['technology_id']:r['display_name']+('（表示対象外）' if not r['include'] else '') for r in technologies}
     # All configured technologies stay accessible, including hidden histories.
@@ -78,9 +78,9 @@ def render(st,directory,sid,name,display_config,sources):
         st.session_state.pop(state_key,None);operation=None
     student_source=sources['students']
     known=(student_source.frame is not None and student_source.frame.student_id.eq(sid).sum()==1)
-    if not known:st.warning('生徒マスタで対象を一意に確認できないため保存できません。履歴は閲覧できます。')
+    if not known:feedback.warning('生徒マスタで対象を一意に確認できないため保存できません。履歴は閲覧できます。')
     flash=st.session_state.pop('tech_map_event_success',None)
-    if flash:st.success(flash)
+    if flash:feedback.success(flash)
     if not legacy_view:
         milestone=st.selectbox('新規記録の内容',['',*events.EXPERIENCE_MILESTONES],
                                format_func=lambda x:events.MILESTONE_LABELS.get(x,'選択してください'),key=f'tm_new_milestone_{sid}_{tech}')
@@ -101,7 +101,7 @@ def render(st,directory,sid,name,display_config,sources):
         typ=operation['event_type'];source=operation['source'];token=operation['token'];milestone=operation['milestone']
         st.markdown('#### '+events.EVENT_LABELS[typ]+'：'+name+' さん ／ '+labels[tech]+' ／ '+events.MILESTONE_LABELS[milestone])
         if source and (heads.get(source['record_id'],{}).get('event_id')!=source['event_id'] or heads[source['record_id']]['event_type']=='invalidation'):
-            st.warning('対象は更新済みです。入力を閉じて最新の記録からやり直してください。')
+            feedback.warning('対象は更新済みです。入力を閉じて最新の記録からやり直してください。')
         else:
             if typ=='invalidation':
                 st.warning('この記録と訂正履歴全体を通常表示から外します。削除はしません。無効化の取消は未実装です。')
@@ -154,7 +154,7 @@ def render(st,directory,sid,name,display_config,sources):
                     st.session_state.pop(state_key,None)
                     st.session_state['tech_map_event_success']=name+' さんのTECH MAP記録を保存しました'
                     st.rerun()
-                except (ValueError,OSError,UnicodeError) as exc:st.error(str(exc))
+                except (ValueError,OSError,UnicodeError) as exc:feedback.error(str(exc))
         if st.button('入力を閉じる',key='tm_close_'+token):
             st.session_state.pop(state_key,None);st.rerun()
     selected=df[df.student_id.eq(sid)&df.technology_id.eq(tech)]
