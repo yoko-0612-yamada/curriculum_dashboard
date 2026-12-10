@@ -9,6 +9,7 @@ from pathlib import Path
 import tech_map_events as events
 from tech_map_events_ui import validate_context
 from tech_map_review import load_review
+from tech_map_criteria import CRITERIA
 from tech_map_pdf import prepare_pdf, generate_pdf, safe_filename
 
 MARKER = b'\n%LUMAI-MAP '
@@ -161,25 +162,34 @@ def publish(directory, sid, status_display):
     return dict(path=path, data=data, review=review)
 
 
-def complete_and_update(directory, sid, tech, course_id, day, expected_signature, status_display, *, retry_only=False):
-    """An event commit and PDF publication are separate successes; never roll back events."""
+def selected_record(item, tech, milestone):
+    """Exact origin and milestone, even when HTML/CSS evidence shares a display card."""
+    return next((r for r in item.get('active_records', [])
+                 if r['technology_id']==tech and r['milestone']==milestone), None)
+
+
+def complete_and_update(directory, sid, tech, course_id, day, expected_signature, status_display, *, retry_only=False, milestone=events.COMPLETION):
+    """Explicit completion/experience, then independent PDF publication. No state conversion."""
+    if milestone not in (events.COMPLETION, 'experienced'):
+        raise ValueError('個別MAPに記録する内容を確認してください。')
     before = load_review(directory, sid, status_display)
     if before['signature'] != expected_signature or before['readiness'] == 'BLOCKED':
         raise ValueError('対象または内容が変更されています。再確認してください。')
     if load_output(directory) is None: raise ValueError('先にMAP保存先を設定してください。')
     item = next((r for r in before['items'] if r['technology_id'] == tech), None)
     if item is None: raise ValueError('掲載する技術を確認してください。')
-    stamp = item.get('completion_stamp')
-    if not stamp and not retry_only:
-        row = events.make_event(sid, tech, events.COMPLETION, day, source_course_id=course_id)
+    record = selected_record(item, tech, milestone)
+    if not record and not retry_only:
+        row = events.make_event(sid, tech, milestone, day, source_course_id=course_id,
+            criteria_version=CRITERIA.get(tech, {}).get('criteria_version', '') if milestone=='experienced' else '')
         def validate(row):
             validate_context(directory, row)
             now = load_review(directory, sid, status_display)
             if now['signature'] != expected_signature or now['readiness'] == 'BLOCKED':
                 raise ValueError('対象または内容が変更されています。再確認してください。')
         events.save(Path(directory)/'tech_map_events.csv', row, validate)
-    elif not stamp:
-        raise ValueError('完了記録が変更されています。最新の内容を確認してください。')
+    elif not record:
+        raise ValueError('対象の記録が変更されています。最新の内容を確認してください。')
     try:
         result = publish(directory, sid, status_display)
         return dict(record_saved=True, pdf_updated=True, **result)

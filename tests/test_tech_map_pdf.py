@@ -136,11 +136,11 @@ class PdfTests(TestCase):
         fonts = reader.pages[0]['/Resources']['/Font'].get_object()
         self.assertTrue(any('/FontFile2' in f.get_object().get('/FontDescriptor', {}) for f in fonts.values()))
 
-    def test_nine_cards_one_page(self):
-        self.rows = [events.make_event('A', t, 'experienced', '2026-11-01') for t in settings.TECHNOLOGY_NAMES]
+    def test_eight_cards_one_page(self):
+        self.rows = [events.make_event('A', t, 'experienced', '2026-11-01') for t in settings.TECHNOLOGY_NAMES if t not in ('html','css')]
         reader = PdfReader(BytesIO(pdf.generate_pdf(self.document())))
         self.assertEqual(len(reader.pages), 1)
-        for name in settings.TECHNOLOGY_NAMES.values(): self.assertIn(name, reader.pages[0].extract_text())
+        for item in self.document()['items']: self.assertIn(item['technology_display_name'], reader.pages[0].extract_text())
 
     def test_practical_prototype_text_and_independent_stamps(self):
         self.rows.append(events.make_event('A', 'python', events.COMPLETION, '2026-12-01'))
@@ -153,7 +153,7 @@ class PdfTests(TestCase):
         for value in ['PROTOTYPE', '正式基準', '架空データ・デザイン試作', '挑戦中', 'これから']:
             self.assertNotIn(value, text)
 
-    def test_sparse_cards_keep_same_positions_as_nine(self):
+    def test_sparse_cards_keep_same_positions_as_eight(self):
         def positions(ids):
             self.rows = [events.make_event('A', t, events.COMPLETION, '2026-12-01') for t in ids]
             page = PdfReader(BytesIO(pdf.generate_pdf(self.document()))).pages[0]
@@ -166,15 +166,15 @@ class PdfTests(TestCase):
         self.assertEqual(len(sparse), 2)
         self.assertEqual(sparse, positions(list(settings.TECHNOLOGY_NAMES)))
 
-    def test_nine_cards_with_both_labels_and_custom_order(self):
-        self.rows = [events.make_event('A', t, events.COMPLETION, '2026-12-01') for t in settings.TECHNOLOGY_NAMES]
-        self.rows += [events.make_event('A', t, 'intro_completed', '2026-11-01') for t in settings.TECHNOLOGY_NAMES]
-        for i, item in enumerate(self.config['technologies']): item['display_order'] = 9-i
+    def test_eight_cards_with_both_labels_and_custom_order(self):
+        self.rows = [events.make_event('A', t, events.COMPLETION, '2026-12-01') for t in settings.TECHNOLOGY_NAMES if t not in ('html','css')]
+        self.rows += [events.make_event('A', t, 'intro_completed', '2026-11-01') for t in settings.TECHNOLOGY_NAMES if t not in ('html','css')]
+        for i, item in enumerate(self.config['technologies']): item['display_order'] = len(self.config['technologies'])-i
         reader = PdfReader(BytesIO(pdf.generate_pdf(self.document())))
         self.assertEqual(len(reader.pages), 1)
         text = reader.pages[0].extract_text()
-        self.assertEqual(text.count('入門クリア'), 9)
-        self.assertEqual(text.splitlines().count('完了'), 9)
+        self.assertEqual(text.count('入門クリア'), 8)
+        self.assertEqual(text.splitlines().count('完了'), 8)
         self.assertLess(text.index('生成AI'), text.index('Scratch'))
 
     def test_label_definition_change(self):

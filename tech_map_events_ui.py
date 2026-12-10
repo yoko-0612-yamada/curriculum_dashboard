@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 from tech_map_criteria import CRITERIA, MAPPING_DRAFTS
 from tech_map_settings import load as load_settings
+from tech_map_catalog import effective_technologies, LEGACY_COMPONENTS
 import tech_map_events as events
 
 
@@ -43,10 +44,22 @@ def render(st,directory,sid,name,display_config,sources):
     except (ValueError,OSError,UnicodeError) as exc:
         st.error(str(exc));return
     if not path.exists(): st.caption('明示記録ファイルは未作成です。最初の保存時に作成します。')
-    technologies=sorted(display_config['technologies'],key=lambda r:r['display_order'])
+    technologies=effective_technologies(display_config)
     labels={r['technology_id']:r['display_name']+('（表示対象外）' if not r['include'] else '') for r in technologies}
     # All configured technologies stay accessible, including hidden histories.
     tech=st.selectbox('記録・確認する技術',list(labels),format_func=labels.get,key='tech_map_event_technology')
+    legacy_view = False
+    if tech == 'html_css':
+        old = [key for key in LEGACY_COMPONENTS if any(
+            r['student_id']==sid and r['technology_id']==key for r in df.to_dict('records'))]
+        if old:
+            with st.expander('旧HTML／CSSの記録（履歴・訂正・無効化）'):
+                selected = st.selectbox('確認する記録', ['html_css', *old],
+                    format_func=lambda key: {'html_css':'HTML / CSS（統合記録）','html':'HTML（旧記録）','css':'CSS（旧記録）'}[key],
+                    key='tm_legacy_technology_'+sid)
+            tech = selected
+            legacy_view = tech in LEGACY_COMPONENTS
+            labels.update(html='HTML（旧記録）', css='CSS（旧記録）')
     summary=events.aggregate(df,sid,tech)
     st.write('現在の明示記録：'+summary['display_status'])
     if summary['event_date']:st.caption(events.date_label(summary['milestone'])+'：'+summary['event_date'])
@@ -68,13 +81,14 @@ def render(st,directory,sid,name,display_config,sources):
     if not known:st.warning('生徒マスタで対象を一意に確認できないため保存できません。履歴は閲覧できます。')
     flash=st.session_state.pop('tech_map_event_success',None)
     if flash:st.success(flash)
-    milestone=st.selectbox('新規記録の内容',['',*events.EXPERIENCE_MILESTONES],
-                           format_func=lambda x:events.MILESTONE_LABELS.get(x,'選択してください'),key=f'tm_new_milestone_{sid}_{tech}')
-    exists=any(r['milestone']==milestone for r in summary['active_records'])
-    if exists:st.info('すでに有効な記録があります。変更は訂正を使用してください。')
-    if st.button('新しい明示記録を入力',disabled=not known or not milestone or exists,key='tm_new'):
-        st.session_state[state_key]=dict(student_id=sid,technology_id=tech,milestone=milestone,event_type='record',source=None,token=events.uuid4().hex)
-        st.rerun()
+    if not legacy_view:
+        milestone=st.selectbox('新規記録の内容',['',*events.EXPERIENCE_MILESTONES],
+                               format_func=lambda x:events.MILESTONE_LABELS.get(x,'選択してください'),key=f'tm_new_milestone_{sid}_{tech}')
+        exists=any(r['milestone']==milestone for r in summary['active_records'])
+        if exists:st.info('すでに有効な記録があります。変更は訂正を使用してください。')
+        if st.button('新しい明示記録を入力',disabled=not known or not milestone or exists,key='tm_new'):
+            st.session_state[state_key]=dict(student_id=sid,technology_id=tech,milestone=milestone,event_type='record',source=None,token=events.uuid4().hex)
+            st.rerun()
     for record in summary['active_records']:
         st.write(events.MILESTONE_LABELS[record['milestone']]+' ／ '+events.date_label(record['milestone'])+'：'+(record['event_date'] or '日付不明'))
         if record['note']:st.write(record['note'])

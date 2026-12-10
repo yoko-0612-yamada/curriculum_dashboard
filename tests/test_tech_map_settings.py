@@ -14,7 +14,7 @@ class SettingTests(unittest.TestCase):
     def setUp(self):
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.path=Path(t.name)/'tech_map_config'/'display.json'
     def test_missing_defaults_no_write(self):
-        c,s=cfg.load(self.path);self.assertIsNone(s);self.assertEqual(len(c['technologies']),9);self.assertTrue(all(x['include'] for x in c['technologies']));self.assertFalse(self.path.parent.exists())
+        c,s=cfg.load(self.path);self.assertIsNone(s);self.assertEqual(len(cfg.effective_technologies(c)),8);self.assertTrue(all(x['include'] for x in c['technologies']));self.assertFalse(self.path.parent.exists())
     def test_save_load_revision_backup(self):
         c,s=cfg.load(self.path);cfg.save(self.path,c,s);before=self.path.read_bytes();c,s=cfg.load(self.path);c['technologies'][0]['display_name']='スクラッチ';c['technologies'][0]['include']=False
         result=cfg.save(self.path,c,s);self.assertEqual(result['config_version'],2);self.assertEqual(cfg.load(self.path)[0],result);self.assertEqual(next(self.path.parent.glob('*.bak_*')).read_bytes(),before);self.assertEqual(result['technologies'][0]['technology_id'],'scratch')
@@ -30,7 +30,7 @@ class SettingTests(unittest.TestCase):
         for replacement in ['python','typing','unknown']:
             c=cfg.default_config();c['technologies'][0]['technology_id']=replacement
             with self.assertRaises(ValueError):cfg.validate(c)
-        c=cfg.default_config();c['technologies'].pop()
+        c=cfg.default_config();c['technologies'].pop(0)
         with self.assertRaises(ValueError):cfg.validate(c)
     def test_invalid_order(self):
         for value in [-1,0,True,1.5,'1',2]:

@@ -4,12 +4,13 @@ from datetime import date
 from pathlib import Path
 import pandas as pd
 
+from tech_map_settings import default_config
+from tech_map_catalog import effective_technologies
+
 # Deliberately unassigned: formal course-to-technology mapping is not approved.
-TECHNOLOGIES = tuple(dict(technology_id=key, technology_name=name,
-                         display_order=i, course_ids=()) for i,(key,name) in enumerate([
-    ('scratch','Scratch'),('python','Python'),('unity','Unity'),('html','HTML'),
-    ('css','CSS'),('javascript','JavaScript'),('machine_learning','機械学習'),
-    ('deep_learning','ディープラーニング'),('generative_ai','生成AI')],1))
+TECHNOLOGIES = tuple(dict(technology_id=r['technology_id'], technology_name=r['display_name'],
+                         display_order=r['display_order'], course_ids=())
+                     for r in effective_technologies(default_config()))
 SPECS = {
     'students': ['student_id','display_name'],
     'curriculum_courses': ['course_id','course_name','genre_id','is_active'],
@@ -278,7 +279,7 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask):
             else:
                 mapping=[dict(technology_id=item['technology_id'],technology_name=item['display_name'],
                               display_order=item['display_order'],course_ids=())
-                         for item in display_config['technologies'] if item['include']]
+                         for item in effective_technologies(display_config) if item['include']]
                 groups,unmapped=group_technologies(facts,mapping)
                 hidden=[item['display_name'] for item in display_config['technologies'] if not item['include']]
                 if hidden:

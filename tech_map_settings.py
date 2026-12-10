@@ -7,16 +7,17 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
-TECHNOLOGY_NAMES = dict(zip(
-    ['scratch','python','unity','html','css','javascript','machine_learning','deep_learning','generative_ai'],
-    ['Scratch','Python','Unity','HTML','CSS','JavaScript','機械学習','ディープラーニング','生成AI']))
+from tech_map_catalog import TECHNOLOGY_NAMES, effective_technologies, LEGACY_COMPONENTS, REQUIRED_IDS
 ICON_KEYS = ('default', *TECHNOLOGY_NAMES)
 
 
 def default_config():
+    order = [key for key in TECHNOLOGY_NAMES if key not in (*LEGACY_COMPONENTS, 'html_css')]
+    order.insert(3, 'html_css')
+    order.extend(LEGACY_COMPONENTS)
     return {'schema_version':1,'config_version':1,'technologies':[
-        {'technology_id':key,'display_name':name,'include':True,'display_order':i,
-         'icon_key':key,'category':''} for i,(key,name) in enumerate(TECHNOLOGY_NAMES.items(),1)]}
+        {'technology_id':key,'display_name':name,'include':True,'display_order':order.index(key)+1,
+         'icon_key':key,'category':''} for key,name in TECHNOLOGY_NAMES.items()]}
 
 
 def validate(config):
@@ -43,7 +44,8 @@ def validate(config):
         if item['icon_key'] not in ICON_KEYS: raise ValueError('アイコンは用意されたキーから選択してください')
         if not isinstance(item['category'],str) or len(item['category'])>40:
             raise ValueError('カテゴリは40文字以内で入力してください')
-    if len(ids)!=9 or set(ids)!=set(TECHNOLOGY_NAMES): raise ValueError('9技術の固定IDを変更・削除・重複できません')
+    if len(ids)!=len(set(ids)) or not REQUIRED_IDS.issubset(ids):
+        raise ValueError('登録済み技術の固定IDを変更・削除・重複できません')
     if len(set(orders))!=len(orders): raise ValueError('表示順が重複しています')
 
 
@@ -108,7 +110,7 @@ def render_settings(st,path):
     except (ValueError,OSError) as exc:
         st.error(str(exc));return None
     st.caption(f"表示設定：schema {config['schema_version']} ／ config version {config['config_version']}")
-    if signature is None: st.caption('表示設定は未保存です。従来どおり9技術を表示する初期値を使用しています。')
+    if signature is None: st.caption('表示設定は未保存です。8つの掲載候補と、旧HTML／CSSの掲載設定を保持する初期値を使用しています。')
     draft_key='tech_map_display_draft'
     if draft_key not in st.session_state:
         st.session_state[draft_key]={'config':deepcopy(config),'signature':signature,'token':uuid4().hex}
@@ -119,14 +121,26 @@ def render_settings(st,path):
     prefix='tm_config_'+draft['token']+'_'
     with st.form(prefix+'form'):
         edited=deepcopy(draft['config'])
+        if not any(r['technology_id']=='html_css' for r in edited['technologies']):
+            combined=next(r for r in effective_technologies(edited) if r['technology_id']=='html_css')
+            for row in edited['technologies']:
+                if row['display_order']>=combined['display_order']: row['display_order']+=1
+            edited['technologies'].append(combined)
+        present={r['technology_id'] for r in edited['technologies']}
+        for key,name in TECHNOLOGY_NAMES.items():
+            if key not in present:
+                edited['technologies'].append(dict(technology_id=key,display_name=name,include=False,
+                    display_order=max(r['display_order'] for r in edited['technologies'])+1,
+                    icon_key=key if key in ICON_KEYS else 'default',category=''))
+        st.caption('旧HTML／CSSの表示設定は、統合カード内の旧記録だけに適用します。HTML / CSSをOFFにするとカード全体が非掲載になります。')
         for item in edited['technologies']:
-            key=item['technology_id'];st.markdown('**'+TECHNOLOGY_NAMES[key]+'**');st.caption('固定ID：'+key)
+            key=item['technology_id'];st.markdown('**'+TECHNOLOGY_NAMES[key]+('（旧記録の掲載）' if key in LEGACY_COMPONENTS else '')+'**');st.caption('固定ID：'+key)
             cols=st.columns([1,2,1])
             item['include']=cols[0].checkbox('表示',value=item['include'],key=prefix+key+'_include')
             item['display_name']=cols[1].text_input('表示名',value=item['display_name'],max_chars=80,key=prefix+key+'_name')
             item['display_order']=cols[2].number_input('順序',min_value=1,value=item['display_order'],step=1,key=prefix+key+'_order')
             cols=st.columns(2)
-            item['icon_key']=cols[0].selectbox('アイコンキー（PDFは未実装）',ICON_KEYS,index=ICON_KEYS.index(item['icon_key']),key=prefix+key+'_icon')
+            item['icon_key']=cols[0].selectbox('アイコンキー',ICON_KEYS,index=ICON_KEYS.index(item['icon_key']),key=prefix+key+'_icon')
             item['category']=cols[1].text_input('カテゴリ（任意）',value=item['category'],max_chars=40,key=prefix+key+'_category')
         st.caption('全生徒の今後のTECH MAP表示に適用されます。教材mapping・教育基準・進捗は変更しません。')
         submitted=st.form_submit_button('全生徒共通の表示設定を保存')

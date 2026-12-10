@@ -76,7 +76,7 @@ class FactTests(unittest.TestCase):
     def test_mapping_and_unmapped(self):
         mapping=[dict(technology_id='example',technology_name='試験技術',display_order=1,course_ids=['C','UNKNOWN'])]
         groups,other=tm.group_technologies(self.facts(),mapping);self.assertEqual(len(groups[0]['courses']),1);self.assertEqual(other,[]);self.assertEqual(groups[0]['missing_course_ids'],['UNKNOWN'])
-        groups,other=tm.group_technologies(self.facts());self.assertEqual(len(groups),9);self.assertEqual(len(other),1);self.assertTrue(all(not g['course_ids'] for g in groups))
+        groups,other=tm.group_technologies(self.facts());self.assertEqual(len(groups),8);self.assertEqual(len(other),1);self.assertTrue(all(not g['course_ids'] for g in groups))
     def test_many_to_one_and_one_to_many(self):
         self.events([dict(course_id='D')]);mapping=[dict(technology_id=k,technology_name=k,display_order=i,course_ids=['C','D']) for i,k in enumerate(['one','two'])]
         groups,_=tm.group_technologies(self.facts(),mapping);self.assertEqual([len(g['courses']) for g in groups],[2,2]);self.assertTrue(all(g['internal_status']=='unassessed' for g in groups))

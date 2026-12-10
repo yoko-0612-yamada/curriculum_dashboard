@@ -6,6 +6,7 @@ from pathlib import Path
 import tech_map_events as events
 import tech_map_settings as settings
 from tech_map_criteria import CRITERIA
+from tech_map_catalog import effective_technologies, presentation_fields, PRESENTATION_VERSION, LEGACY_COMPONENTS
 
 MESSAGES = {
     'no_explicit_record': '明示記録なし。未経験とは判定しません。',
@@ -23,7 +24,7 @@ MESSAGES = {
     'events_failed': '明示記録の読込・履歴検証に失敗しました。',
     'students_failed': '生徒マスタを読み込めません。',
 }
-ICONS = dict(zip(settings.TECHNOLOGY_NAMES, ['🧩','🐍','🎮','🌐','🎨','⚙️','🤖','🧠','✨']))
+ICONS = dict(scratch='🧩',python='🐍',unity='🎮',html='🌐',css='🎨',html_css='🌐',javascript='⚙️',machine_learning='🤖',deep_learning='🧠',generative_ai='✨')
 
 
 def signature(value):
@@ -48,7 +49,7 @@ def build_review(sid, student, config, frame, courses=None, *, errors=()):
     elif student.get('state')!='在籍' or student.get('warning'): warnings.append('student_needs_review')
     rows=[]
     if 'config_failed' not in blocked and 'events_failed' not in blocked:
-        for item in sorted(config['technologies'],key=lambda x:x['display_order']):
+        for item in effective_technologies(config, include_legacy=True):
             tech=item['technology_id']
             active=[r for r in heads.values() if r['student_id']==sid and r['technology_id']==tech and r['event_type']!='invalidation']
             active.sort(key=lambda r:r['event_id'])
@@ -78,17 +79,34 @@ def build_review(sid, student, config, frame, courses=None, *, errors=()):
                      mapping_version=best['mapping_version'] if best else '',
                      record_status='explicit_record' if best else 'no_explicit_record',
                      warning_codes=flags,blocking_errors=[],active_records=active)
+            row.update(presentation_fields(item))
             rows.append(row)
-            if item['include']: warnings.extend(flags)
-        if not any(r['include'] for r in rows): warnings.append('no_included_technology')
+        combined=next(r for r in rows if r['technology_id']=='html_css')
+        legacy=[r for r in rows if r['technology_id'] in LEGACY_COMPONENTS]
+        components=[dict(r) for r in [combined,*legacy] if r['include'] and r['active_records']] if combined['include'] else []
+        combined['components']=components
+        if components:
+            combined['record_status']='explicit_record'
+            combined['display_status']=' ／ '.join(
+                (r['technology_display_name']+'：' if len(components)>1 or r['technology_id']!='html_css' else '')+r['display_status']
+                for r in components)
+            combined['active_records']=[event for r in components for event in r['active_records']]
+            combined['warning_codes']=sorted({code for r in components for code in r['warning_codes']})
+        # Legacy rows retain their original visibility; their visible evidence lives in the combined card.
+        for row in rows:
+            if row['include'] and row['technology_id'] not in LEGACY_COMPONENTS:
+                warnings.extend(row['warning_codes'])
+        if not any(r['include'] and r['technology_id'] not in LEGACY_COMPONENTS for r in rows): warnings.append('no_included_technology')
     # Canonical event order makes unrelated appends and input row ordering irrelevant.
     own_history=sorted([r for r in frame.to_dict('records') if r.get('student_id')==sid],key=lambda r:r.get('event_id','')) if hasattr(frame,'to_dict') else []
     result=dict(student_id=sid,student_display_name=student['name'],student_state=student['state'],
                 config_version=config.get('config_version') if isinstance(config,dict) else None,
-                items=[r for r in rows if r['include']],hidden_items=[r for r in rows if not r['include']],
+                items=[r for r in rows if r['include'] and r['technology_id'] not in LEGACY_COMPONENTS],
+                hidden_items=[r for r in rows if not r['include'] or (r['technology_id'] in LEGACY_COMPONENTS and not combined['include'])],
                 warning_codes=sorted(set(warnings)),blocking_errors=sorted(set(blocked)))
     result['readiness']='BLOCKED' if blocked else 'REVIEW' if warnings else 'READY'
-    result['signature']=signature(dict(review=result,config=config,history=own_history,student=student))
+    result['signature']=signature(dict(review=result,config=config,history=own_history,student=student,
+                                       presentation_version=PRESENTATION_VERSION))
     return result
 
 
@@ -141,9 +159,13 @@ def render(st,directory,sid,status_display):
     for row in saved['items']:
         with st.container(border=True):
             st.write(ICONS.get(row['icon_key'],'🧭')+' '+row['technology_display_name']+' ｜ '+row['display_status'])
-            if row['milestone_event_date']: st.caption(events.date_label(row['current_milestone'])+'：'+row['milestone_event_date'])
-            stamp = row.get('completion_stamp')
-            if stamp and row['current_milestone'] != events.COMPLETION: st.caption('完了日：'+(stamp['event_date'] or '日付不明'))
+            details=row.get('components') or [row]
+            for detail in details:
+                prefix=(detail['technology_display_name']+' ／ ') if row.get('components') else ''
+                if detail['milestone_event_date']: st.caption(prefix+events.date_label(detail['current_milestone'])+'：'+detail['milestone_event_date'])
+                stamp = detail.get('completion_stamp')
+                if stamp and detail['current_milestone'] != events.COMPLETION:
+                    st.caption(prefix+'完了日：'+(stamp['event_date'] or '日付不明'))
             if row['record_status']=='no_explicit_record': st.caption('要確認：明示記録はありません。未経験を意味しません。')
     if saved['warning_codes']:
         with st.expander('要確認事項',expanded=True):

@@ -6,6 +6,7 @@ from pathlib import Path
 from tech_map import read_source, SPECS
 from tech_map_criteria import CRITERIA, MAPPING_DRAFTS
 from tech_map_settings import load as load_settings
+from tech_map_catalog import effective_technologies
 from tech_map_events_ui import validate_context
 import tech_map_events as events
 
@@ -13,7 +14,7 @@ import tech_map_events as events
 def candidates(config, mappings, course_id, task_ids):
     """Approved mappings only; task restrictions narrow, never broaden, course matches."""
     result = []
-    for technology in sorted(config['technologies'], key=lambda x: x['display_order']):
+    for technology in effective_technologies(config):
         mapping = mappings.get(technology['technology_id'], {})
         if not technology['include'] or mapping.get('approval_status') != 'approved':
             continue

@@ -8,6 +8,7 @@ import re
 import threading
 import unicodedata
 import tech_map_events as events
+from tech_map_catalog import DETAILS as TECH_DETAILS, TECHNOLOGY_NAMES
 
 NOTICES = (
     'このマップは、教室で取り組んだ学びの記録です。',
@@ -16,18 +17,6 @@ NOTICES = (
 )
 SUBTITLE = 'ふれて、つくって、広がる。わたしの学びの地図'
 STAMP_NOTICE = '完了：教室で取り組んだ学びが、一区切りついたしるしです。'
-# Presentation only, adapted from prototype_tech_map/generate.py; no mapping or state rules.
-TECH_DETAILS = {
-    'scratch': ('つくって動かす', 'ブロックで作品を動かす'),
-    'python': ('つくって動かす', '文字でプログラムを作る'),
-    'unity': ('つくって動かす', '3Dやゲームを作る'),
-    'html': ('Webをつくる', 'Webページの中身を作る'),
-    'css': ('Webをつくる', 'Webページの見た目を作る'),
-    'javascript': ('Webをつくる', 'Webページに動きをつける'),
-    'machine_learning': ('AIにふれる', 'データからパターンを見つける'),
-    'deep_learning': ('AIにふれる', '画像や音の特徴を学ぶAI'),
-    'generative_ai': ('AIにふれる', 'AIと考えたり作ったりする'),
-}
 _FONT_LOCK = threading.RLock()
 
 
@@ -38,7 +27,7 @@ class PdfError(ValueError):
 def eligible_items(review):
     return sorted((r for r in review.get('items', [])
                    if r.get('include') is True and r.get('record_status') == 'explicit_record'
-                   and r.get('current_milestone') in (*events.EXPERIENCE_MILESTONES, events.COMPLETION)),
+                   and (r.get('current_milestone') in (*events.EXPERIENCE_MILESTONES, events.COMPLETION) or r.get('components'))),
                   key=lambda r: r['display_order'])
 
 
@@ -61,6 +50,26 @@ def prepare_pdf(confirmed, latest, *, acknowledged=False, created_on=None):
     projected = []
     for r in items:
         item = {k: r[k] for k in fields}
+        item['technology_display_name'] = r.get('pdf_display_name', r['technology_display_name'])
+        item['category'] = r.get('category', TECH_DETAILS.get(r['technology_id'], ('学びの記録',''))[0])
+        item['description'] = r.get('description', TECH_DETAILS.get(r['technology_id'], ('',''))[1])
+        components = r.get('components', [])
+        if any(c['technology_id'] != 'html_css' for c in components):
+            # Per-origin labels/dates; no invented combined milestone or combined date.
+            item['component_lines'] = []
+            for component in components:
+                best = component['current_milestone']
+                entries = [(events.MILESTONE_LABELS[best], component['milestone_event_date'], events.date_label(best))]
+                own_stamp = component.get('completion_stamp')
+                if own_stamp and best != events.COMPLETION:
+                    entries.append((events.MILESTONE_LABELS[events.COMPLETION], own_stamp['event_date'], '完了日'))
+                for label, day, day_label in entries:
+                    item['component_lines'].append(component['technology_display_name']+'：'+label)
+                    if day: item['component_lines'].append(day_label+'：'+day)
+            item['display_status'] = ''
+            item['milestone_event_date'] = ''
+            projected.append(item)
+            continue
         stamp = r.get('completion_stamp')
         item['date_label'] = events.date_label(r['current_milestone'])
         if stamp and r['current_milestone'] != events.COMPLETION:
@@ -109,8 +118,10 @@ def generate_pdf(document, *, font_path=None):
     except ImportError as exc:
         raise PdfError('PDF生成ライブラリが未導入です。管理者にReportLabの導入を確認してください。') from exc
     items = document.get('items', [])
-    if not 1 <= len(items) <= 9:
-        raise PdfError('PDF掲載件数を確認してください（1〜9件）。')
+    if not items:
+        raise PdfError('PDF掲載件数を確認してください。')
+    if any(r.get('technology_id') not in TECHNOLOGY_NAMES for r in items):
+        raise PdfError('未登録の技術が含まれています。掲載内容を再確認してください。')
     path = _font_path(font_path)
     # ReportLab's font registry and subset resources are shared; serialize PDF builds.
     with _FONT_LOCK:
@@ -123,7 +134,8 @@ def generate_pdf(document, *, font_path=None):
                      'MAP更新日：' + document['created_on'], '経験日：', '完了日：', ' さん'] + list(document['notices'])
             for row in items:
                 texts.extend([row['technology_display_name'], row['display_status'],
-                              row['milestone_event_date'], row.get('completion_event_date',''), row.get('stamp_status',''), *TECH_DETAILS.get(row['technology_id'], ('学びの記録', ''))])
+                              row['milestone_event_date'], row.get('completion_event_date',''), row.get('stamp_status',''),
+                              row.get('category',''), row.get('description',''), *row.get('component_lines',[])])
             if any(ord(c) not in font.face.charToGlyph for t in texts for c in str(t) if not c.isspace()):
                 raise PdfError('PDF用フォントに表示できない文字があります。表示名またはフォントを確認してください。')
             output = BytesIO()
@@ -172,9 +184,9 @@ def generate_pdf(document, *, font_path=None):
                     circle(x+8,top-3,1.7,accent); circle(x+12,top+3,1.7,accent)
                 elif key in ('python', 'javascript'):
                     text('{ }', x-16, top-17, 22, 38, 1, accent)
-                elif key in ('html', 'css'):
+                elif key in ('html', 'css', 'html_css'):
                     rect(x-16, top-13, 32, 26, light, accent, 3); ln(-16,-6,16,-6)
-                    if key == 'html': text('</>', x-12, top-3, 12, 30, 1, accent)
+                    if key in ('html','html_css'): text('</>', x-12, top-3, 12, 30, 1, accent)
                     else:
                         for dx, color in [(-8,accent),(1,'#E0B35B'),(10,'#7795B4')]:
                             circle(x+dx,top+4,3,color)
@@ -191,46 +203,82 @@ def generate_pdf(document, *, font_path=None):
                 rect(x, top, 96, 22, bg, bg, 11)
                 text(value, x+8, top+4, 8.5, 80, 1, fg)
 
-            c.setFillColor(HexColor('#FFFFFF')); c.rect(0,0,width,height,fill=1,stroke=0)
-            c.setFillColor(HexColor(accent)); c.setFont('Helvetica-Bold',9)
-            c.drawString(36,height-34,'LEARNING JOURNEY')
-            c.setFillColor(HexColor(ink)); c.setFont('Helvetica-Bold',30)
-            c.drawString(36,height-75,'TECH MAP')
-            text(SUBTITLE,36,86,12,width-72,1)
-            text(document['student_display_name']+' さん',36,113,12,330,2)
-            text('MAP更新日：'+document['created_on'],410,116,8,width-446,1,muted)
-            line(36,150,width-36,150)
-            text('どんな技術に出会ったかな？',36,164,12,width-72,1)
-            text(STAMP_NOTICE,36,188,9,width-72,1,muted)
+            def header():
+                c.setFillColor(HexColor('#FFFFFF')); c.rect(0,0,width,height,fill=1,stroke=0)
+                c.setFillColor(HexColor(accent)); c.setFont('Helvetica-Bold',9)
+                c.drawString(36,height-34,'LEARNING JOURNEY')
+                c.setFillColor(HexColor(ink)); c.setFont('Helvetica-Bold',30)
+                c.drawString(36,height-75,'TECH MAP')
+                text(SUBTITLE,36,86,12,width-72,1)
+                text(document['student_display_name']+' さん',36,113,12,330,2)
+                text('MAP更新日：'+document['created_on'],410,116,8,width-446,1,muted)
+                line(36,150,width-36,150)
+                text('どんな技術に出会ったかな？',36,164,12,width-72,1)
+                text(STAMP_NOTICE,36,188,9,width-72,1,muted)
+
             card_width = (width-72-16)/3
-            # Keep configured order, including mixed-category rows, without inflating sparse maps.
-            for start in range(0,len(items),3):
-                group = items[start:start+3]
-                categories = list(dict.fromkeys(TECH_DETAILS.get(r['technology_id'],('学びの記録',''))[0] for r in group))
-                top = 239 + (start//3)*163
-                text(' ／ '.join(categories),36,top-22,10,width-72,1,accent)
-                for col,row in enumerate(group):
-                    x=36+col*(card_width+8)
-                    rect(x,top,card_width,130)
-                    icon(x+32,top+33,row['icon_key'])
-                    is_stamp = row['display_status'] == events.MILESTONE_LABELS[events.COMPLETION]
-                    badge(row['display_status'],x+65,top+15,is_stamp)
-                    if row.get('stamp_status'): badge(row['stamp_status'],x+65,top+40,True)
-                    name_size=12 if len(row['technology_display_name'])>8 else 15
-                    text(row['technology_display_name'],x+12,top+66,name_size,card_width-24,1)
-                    text(TECH_DETAILS.get(row['technology_id'],('',''))[1],x+12,top+90,8.5,card_width-24,1,muted)
-                    dates = []
-                    if row['milestone_event_date']:
-                        dates.append(row.get('date_label','経験日')+'：'+row['milestone_event_date'])
-                    if row.get('completion_event_date'):
-                        dates.append('完了日：'+row['completion_event_date'])
-                    line(x+12,top+107,x+card_width-12,top+107,'#ECF5F2')
-                    for i,value in enumerate(dates):
-                        text(value,x+12,top+(111 if len(dates)>1 else 116)+i*9,6.5 if len(dates)>1 else 7.5,card_width-24,1,muted)
-            for i,notice in enumerate(document['notices']):
-                text(notice,36,737+i*17,9,width-72,1,muted)
-            text('01',width-49,811,9,20,1,muted)
-            c.showPage(); c.save()
+            categories = {}
+            for row in sorted(items, key=lambda r:r['display_order']):
+                category = row.get('category') or TECH_DETAILS.get(row['technology_id'], ('学びの記録',''))[0]
+                categories.setdefault(category, []).append(row)
+
+            def card_height(row):
+                description = row.get('description', TECH_DETAILS.get(row['technology_id'], ('',''))[1])
+                desc_count = len(lines(description,8.5,card_width-24))
+                if desc_count > 3:
+                    raise PdfError('説明文が長すぎます。短くして再確認してください。')
+                extra = max(0, desc_count-1)*12
+                detail_count = len(row.get('component_lines', []))
+                return max(130+extra, 113+extra+detail_count*13)
+
+            # Lay out complete category rows before drawing. No card is split across pages.
+            pages = [[]]; top = 239
+            for category, values in categories.items():
+                for start in range(0,len(values),3):
+                    group = values[start:start+3]
+                    row_height = max(card_height(r) for r in group)
+                    if top+row_height>717:
+                        if not pages[-1]:
+                            raise PdfError('カード内容が長すぎます。内容を確認してください。')
+                        pages.append([]); top=239
+                    pages[-1].append((category,group,top,row_height))
+                    top += row_height+31
+            for page_number, page in enumerate(pages,1):
+                header()
+                for category,group,top,row_height in page:
+                    text(category,36,top-22,10,width-72,1,accent)
+                    for col,row in enumerate(group):
+                        x=36+col*(card_width+8)
+                        rect(x,top,card_width,row_height)
+                        icon(x+32,top+33,row['icon_key'])
+                        if row.get('component_lines'):
+                            pass  # Origin-specific statuses below; no combined completion claim.
+                        else:
+                            is_stamp = row['display_status'] == events.MILESTONE_LABELS[events.COMPLETION]
+                            badge(row['display_status'],x+65,top+15,is_stamp)
+                            if row.get('stamp_status'): badge(row['stamp_status'],x+65,top+40,True)
+                        name_size=12 if len(row['technology_display_name'])>8 else 15
+                        text(row['technology_display_name'],x+12,top+66,name_size,card_width-24,1)
+                        description=row.get('description',TECH_DETAILS.get(row['technology_id'],('',''))[1])
+                        text(description,x+12,top+90,8.5,card_width-24,3,muted)
+                        offset=max(0,len(lines(description,8.5,card_width-24))-1)*12
+                        line(x+12,top+107+offset,x+card_width-12,top+107+offset,'#ECF5F2')
+                        if row.get('component_lines'):
+                            for i,value in enumerate(row['component_lines']):
+                                text(value,x+12,top+113+offset+i*13,8,card_width-24,1,muted)
+                        else:
+                            dates=[]
+                            if row['milestone_event_date']:
+                                dates.append(row.get('date_label','経験日')+'：'+row['milestone_event_date'])
+                            if row.get('completion_event_date'):
+                                dates.append('完了日：'+row['completion_event_date'])
+                            for i,value in enumerate(dates):
+                                text(value,x+12,top+offset+(111 if len(dates)>1 else 116)+i*9,6.5 if len(dates)>1 else 7.5,card_width-24,1,muted)
+                for i,notice in enumerate(document['notices']):
+                    text(notice,36,737+i*17,9,width-72,1,muted)
+                text(str(page_number)+' / '+str(len(pages)),width-75,811,9,40,1,muted)
+                c.showPage()
+            c.save()
             data = output.getvalue()
             if not data.startswith(b'%PDF-') or not data.rstrip().endswith(b'%%EOF'):
                 raise PdfError('PDFを正常に作成できませんでした。もう一度お試しください。')

@@ -14491,8 +14491,10 @@ if page == "閲覧":
                                 st.session_state["tech_map_progress_context"] = _tm_context
                             if st.session_state.get("tech_map_update_context") != _tm_context:
                                 st.session_state.pop("tech_map_update_context", None)
+                                st.session_state.pop("tech_map_update_draft", None)
                             if st.button("個別MAPを更新", key="tech_map_update_open"):
                                 st.session_state["tech_map_update_context"] = _tm_context
+                                st.session_state.pop("tech_map_update_draft", None)
                             if st.session_state.get("tech_map_update_context"):
                                 from tech_map_update_ui import render as render_map_update
                                 render_map_update(st, DATA_DIR, student_id, selected_student_raw,
