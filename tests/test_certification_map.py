@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from io import BytesIO
+import hashlib
+import json
 import pandas as pd
 from pypdf import PdfReader
 import certification_map as cm
@@ -34,6 +36,11 @@ class CertificationTests(TestCase):
         row=cr.make_record(sid,'python_3',day);cr.save(self.data,row);return row
     def publish(self,sid='A'):return out.publish(self.data,sid,status,self.review(sid)['signature'])
     def text(self,data):return '\n'.join(p.extract_text() for p in PdfReader(BytesIO(data)).pages)
+    def stamp_count(self,data):
+        drawn=[]
+        for page in PdfReader(BytesIO(data)).pages:
+            page.extract_text(visitor_text=lambda text,*args:drawn.append(text.strip()))
+        return drawn.count('合格')
 
     def test_scratch_pass_only_and_no_lower_inference(self):
         self.scratch([['A','1','合格','2026-01-02'],['A','3','不合格','2026-01-03']])
@@ -97,24 +104,36 @@ class CertificationTests(TestCase):
         with self.assertRaises(ValueError):self.add()
     def test_read_only_no_event_creation(self):
         self.review();self.assertFalse((self.data/'additional_certification_results.csv').exists())
-    def test_pdf_five_cards_pass_stamps_and_exam_date(self):
+    def test_pdf_only_passed_cards_stamps_and_exam_date(self):
         self.scratch([['A','3','合格','2026-01-02']]);self.add(None)
         data=pdf.generate_pdf(self.review());reader=PdfReader(BytesIO(data));text=self.text(data)
         self.assertEqual(len(reader.pages),1);self.assertIn('CERTIFICATION MAP',text);self.assertIn('Bronze',text);self.assertIn('受験日：2026-01-02',text)
         self.assertNotIn('不合格',text);self.assertNotIn('未達成',text);self.assertNotIn('合格日',text);self.assertNotIn('python_3',text)
         self.assertEqual(text.count('受験日：'),1)
-        for name in ('Entry','Bronze','Silver','Gold','3級'):self.assertIn(name,text)
+        self.assertIn('Pythonプログラミング能力認定試験',text)
+        self.assertEqual(self.stamp_count(data),2)
+        for name in ('Entry','Silver','Gold','空欄の項目'):self.assertNotIn(name,text)
     def test_empty_passes_render_no_false_stamp(self):
-        text=self.text(pdf.generate_pdf(self.review()));self.assertNotIn('受験日：',text)
-        self.assertEqual(sum(line=='合格' for line in text.splitlines()),0)
+        data=pdf.generate_pdf(self.review(),created_on=date(2026,1,4));text=self.text(data)
+        self.assertEqual(len(PdfReader(BytesIO(data)).pages),1)
+        self.assertIn(pdf.EMPTY_MESSAGE,text);self.assertIn('架空 花子',text);self.assertIn('MAP更新日：2026-01-04',text)
+        for name in ('受験日：','Entry','Bronze','Silver','Gold','Python','ジュニア','空欄の項目'):self.assertNotIn(name,text)
+        self.assertEqual(self.stamp_count(data),0)
     def test_unknown_pdf_id_rejected(self):
         r=self.review();r['items'][0]['certification_id']='unknown'
         with self.assertRaises(PdfError):pdf.generate_pdf(r)
     def test_additional_catalog_paginates(self):
         extra=[dict(cm.CATALOG[-1],certification_id='fake_'+str(i),name='架空'+str(i),order=6+i) for i in range(12)]
         with patch.object(cm,'CATALOG',(*cm.CATALOG,*extra)):
+            self.assertEqual(len(PdfReader(BytesIO(pdf.generate_pdf(self.review()))).pages),1)
+            for definition in extra:
+                cr.save(self.data,cr.make_record('A',definition['certification_id'],'2026-01-02'))
             data=pdf.generate_pdf(self.review());reader=PdfReader(BytesIO(data));self.assertGreater(len(reader.pages),1)
             for p in reader.pages:self.assertIn('架空 花子',p.extract_text());self.assertIn(' / ',p.extract_text())
+            text=self.text(data)
+            self.assertEqual(self.stamp_count(data),12)
+            for definition in extra:self.assertIn(definition['name'],text)
+            for name in ('Entry','Bronze','Silver','Gold'):self.assertNotIn(name,text)
     def test_publish_name_collision_rename_and_tech_map_untouched(self):
         self.dest.mkdir();tech=self.dest/'TECH_MAP_架空_花子.pdf';tech.write_bytes(b'old TECH MAP');before=(tech.read_bytes(),tech.stat().st_mtime_ns)
         a=self.publish();b=self.publish('B');self.assertNotEqual(a['path'],b['path']);self.assertEqual(a['path'].name,'CERTIFICATION_MAP_架空_花子.pdf')
@@ -148,3 +167,105 @@ class CertificationTests(TestCase):
         for sid,cert in [('B','python_3'),('A','scratch_bronze')]:
             with self.assertRaises(ValueError):cr.make_record(sid,cert,None,source=row,action='correction')
         self.assertEqual(cr.load(self.data/'additional_certification_results.csv').to_dict('records'),[row])
+
+    def test_single_scratch_pass_has_no_python_or_other_grades(self):
+        self.scratch([['A','4','合格','2026-01-02']])
+        text=self.text(pdf.generate_pdf(self.review()))
+        self.assertIn('Entry',text)
+        for name in ('Bronze','Silver','Gold','Python'):self.assertNotIn(name,text)
+        self.assertEqual(self.stamp_count(pdf.generate_pdf(self.review())),1)
+
+    def test_scratch_pass_order_is_compact_and_not_input_order(self):
+        self.scratch([['A','2','合格','2026-01-03'],['A','4','合格','2026-01-02']])
+        text=self.text(pdf.generate_pdf(self.review()))
+        self.assertLess(text.index('Entry'),text.index('Silver'))
+        self.assertNotIn('Bronze',text);self.assertNotIn('Gold',text);self.assertNotIn('Python',text)
+
+    def test_gold_only_pdf_does_not_invent_lower_passes(self):
+        self.scratch([['A','1','合格','2026-01-02']])
+        text=self.text(pdf.generate_pdf(self.review()))
+        self.assertIn('Gold',text)
+        for name in ('Entry','Bronze','Silver'):self.assertNotIn(name,text)
+
+    def test_failed_higher_grade_is_not_a_pdf_card(self):
+        self.scratch([['A','4','合格','2026-01-01'],['A','3','不合格','2026-01-02'],['A','2','後で登録','2026-01-03']])
+        text=self.text(pdf.generate_pdf(self.review()))
+        self.assertIn('Entry',text)
+        for name in ('Bronze','Silver','Gold','Python'):self.assertNotIn(name,text)
+
+    def test_python_only_pdf_excludes_scratch_category(self):
+        self.add(None);text=self.text(pdf.generate_pdf(self.review()))
+        self.assertIn('Pythonプログラミング能力認定試験',text)
+        self.assertNotIn('ジュニア',text);self.assertNotIn('受験日：',text)
+        self.assertEqual(self.stamp_count(pdf.generate_pdf(self.review())),1)
+
+    def test_cancel_last_pass_updates_to_empty_pdf_without_history_loss(self):
+        first=self.add();old=self.publish();before=old['path'].read_bytes()
+        cancelled=cr.make_record('A','python_3',None,source=first,action='cancellation');cr.save(self.data,cancelled)
+        self.assertIsNone(out.current_pdf(self.data,self.review()))
+        saved=self.publish();self.assertEqual(saved['path'],old['path'])
+        self.assertNotEqual(saved['data'],before);self.assertIn(pdf.EMPTY_MESSAGE,self.text(saved['data']))
+        self.assertNotIn('Python',self.text(saved['data']))
+        self.assertEqual(cr.load(self.data/'additional_certification_results.csv').to_dict('records'),[first,cancelled])
+
+    def test_legacy_pass_pdf_unknown_date_is_not_filled(self):
+        for content,expected in [('student_id,grade,result,pass_date\nA,4,,\n','Entry'),('student_id,grade\nA,3\n','Bronze')]:
+            with self.subTest(content=content):
+                (self.data/'kentei_results.csv').write_text(content)
+                text=self.text(pdf.generate_pdf(self.review()))
+                self.assertIn(expected,text);self.assertNotIn('受験日：',text)
+
+    def test_unpassed_items_still_require_complete_valid_catalog(self):
+        from copy import deepcopy
+        base=self.review()
+        for mode in ('missing','duplicate','unknown','invalid_boolean'):
+            r=deepcopy(base)
+            if mode=='missing':r['items'].pop()
+            elif mode=='duplicate':r['items'][-1]=dict(r['items'][0])
+            elif mode=='unknown':r['items'][0]['certification_id']='unknown'
+            else:r['items'][0]['passed']='false'
+            with self.subTest(mode=mode):
+                with self.assertRaises(PdfError):pdf.generate_pdf(r)
+
+    def test_tech_map_empty_output_still_stops(self):
+        import tech_map_pdf as tp
+        document=dict(student_display_name='架空 花子',created_on='2026-01-04',items=[],notices=[])
+        with self.assertRaises(PdfError):tp.generate_pdf(document)
+        with self.assertRaises(PdfError):tp.render_cards(document)
+
+    def test_old_output_version_requires_update_and_retains_ownership(self):
+        from tech_map_pdf import render_cards
+        self.scratch([['A','4','合格','2026-01-02']]);r=self.review()
+        # Construct the old five-card layout without touching any existing PDF.
+        items=[dict(technology_id=i['certification_id'],technology_display_name=i['name'],
+                    display_order=i['order'],icon_key=i['icon'],category=i['category'],
+                    description=i['description'],display_status='合格' if i['passed'] else '',
+                    milestone_event_date=i['exam_date']) for i in r['items']]
+        old_bytes=render_cards(dict(student_display_name=r['student_display_name'],created_on='2026-01-04',
+                                   items=items,notices=[]),title='CERTIFICATION MAP')
+        meta=dict(kind='certification',student_key=out.student_key('A'),signature=r['signature'],digest=hashlib.sha256(old_bytes).hexdigest())
+        root=out.output_root(self.data);root.mkdir(parents=True)
+        path=out.pdf_path(root,'A',r['student_display_name'])
+        for version in (None,'another_output_version'):
+            old_meta=dict(meta)
+            if version is not None:old_meta['output_version']=version
+            path.write_bytes(old_bytes+out.MARKER+json.dumps(old_meta).encode()+b'\n')
+            before=(path.read_bytes(),path.stat().st_mtime_ns)
+            self.assertIsNone(out.current_pdf(self.data,r));self.assertEqual(before,(path.read_bytes(),path.stat().st_mtime_ns))
+            self.assertEqual(out.pdf_path(root,'A',r['student_display_name']),path)
+            with patch.object(out,'generate_pdf',side_effect=PdfError('synthetic failure')):
+                with self.assertRaises(PdfError):self.publish()
+            self.assertEqual(before,(path.read_bytes(),path.stat().st_mtime_ns))
+        updated=self.publish();self.assertEqual(updated['path'],path)
+        self.assertEqual(out.metadata(path)['output_version'],pdf.OUTPUT_VERSION)
+        self.assertIsNotNone(out.current_pdf(self.data,r))
+        self.assertNotIn('Python',self.text(updated['data']));self.assertNotIn('Bronze',self.text(updated['data']))
+
+    def test_generation_failure_keeps_pdf_and_all_records(self):
+        self.add();saved=self.publish();p=saved['path'];before=(p.read_bytes(),p.stat().st_mtime_ns)
+        records={q.name:(q.read_bytes(),q.stat().st_mtime_ns) for q in self.data.glob('*.csv')}
+        with patch.object(out,'generate_pdf',side_effect=PdfError('synthetic failure')):
+            with self.assertRaises(PdfError):self.publish()
+        self.assertEqual(before,(p.read_bytes(),p.stat().st_mtime_ns))
+        self.assertEqual(records,{q.name:(q.read_bytes(),q.stat().st_mtime_ns) for q in self.data.glob('*.csv')})
+        self.publish();self.assertEqual(records,{q.name:(q.read_bytes(),q.stat().st_mtime_ns) for q in self.data.glob('*.csv')})

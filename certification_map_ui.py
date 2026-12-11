@@ -26,7 +26,7 @@ def render(st,directory,status_display):
             if item['passed']:
                 st.write(item['category']+' ／ '+item['name']+'：合格')
                 st.caption('受験日：'+(item['exam_date'] or '不明（PDFでは日付を省略）'))
-        if not any(item['passed'] for item in current['items']):st.info('合格記録はまだ確認されていません。PDFには項目だけを表示します。')
+        if not any(item['passed'] for item in current['items']):st.info('合格記録はまだ確認されていません。PDFには氏名・更新日と、これからの挑戦への案内を表示します。')
         for message in current['warnings']:st.warning(message)
         flash=st.session_state.pop('certification_flash',None)
         if flash and flash[0]==sid:st.success(flash[1])

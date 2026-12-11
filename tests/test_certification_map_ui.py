@@ -1,6 +1,7 @@
 """Synthetic UI flows. No real student, settings or PDF is accessed."""
 from datetime import date
 from pathlib import Path
+import json
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -86,6 +87,25 @@ render(st,DATA,status)
     def test_corrupt_data_stops_outside_expander(self):
         (self.data/'additional_certification_results.csv').write_text('broken\n');self.a.run();self.ok()
         self.assertTrue(self.a.error);self.assertFalse(self.a.button)
+
+    def test_empty_passes_guidance_and_pdf_output(self):
+        self.a.selectbox(key='certification_student').set_value('B').run();self.ok()
+        self.assertTrue(any('氏名・更新日' in x.value for x in self.a.info))
+        self.assertFalse(any('項目だけ' in x.value for x in self.a.info))
+        self.a.button(key='cert_publish').click().run();self.ok()
+        self.assertTrue(self.a.get('download_button'))
+        self.assertFalse((self.data/'additional_certification_results.csv').exists())
+
+    def test_old_specification_download_requires_update(self):
+        self.a.button(key='cert_publish').click().run();self.ok()
+        p=next((self.root/'pdfs'/'CERTIFICATION_MAP').glob('*.pdf'))
+        content,raw=p.read_bytes().rsplit(output.MARKER,1);meta=json.loads(raw);meta.pop('output_version')
+        p.write_bytes(content+output.MARKER+json.dumps(meta).encode()+b'\n')
+        before=(p.read_bytes(),p.stat().st_mtime_ns)
+        self.a.run();self.ok();self.assertFalse(self.a.get('download_button'))
+        self.assertEqual(before,(p.read_bytes(),p.stat().st_mtime_ns))
+        self.a.button(key='cert_publish').click().run();self.ok()
+        self.assertTrue(self.a.get('download_button'));self.assertEqual(output.metadata(p)['output_version'],output.OUTPUT_VERSION)
 
 
 class DashboardEntryTests(TestCase):

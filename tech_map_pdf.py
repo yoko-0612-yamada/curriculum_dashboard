@@ -118,7 +118,7 @@ def generate_pdf(document, *, font_path=None):
 
 
 def render_cards(document, *, font_path=None, title='TECH MAP', subtitle=SUBTITLE,
-                 prompt='どんな技術に出会ったかな？', stamp_notice=STAMP_NOTICE):
+                 prompt='どんな技術に出会ったかな？', stamp_notice=STAMP_NOTICE, empty_message=None):
     """Shared drawing only; callers validate their own IDs and source records."""
     try:
         from reportlab.pdfgen import canvas
@@ -129,7 +129,8 @@ def render_cards(document, *, font_path=None, title='TECH MAP', subtitle=SUBTITL
     except ImportError as exc:
         raise PdfError('PDF生成ライブラリが未導入です。管理者にReportLabの導入を確認してください。') from exc
     items = document.get('items', [])
-    if not items: raise PdfError('PDF掲載件数を確認してください。')
+    # Empty output is opt-in for certification only; TECH MAP callers keep rejecting it.
+    if not items and not empty_message: raise PdfError('PDF掲載件数を確認してください。')
     path = _font_path(font_path)
     # ReportLab's font registry and subset resources are shared; serialize PDF builds.
     with _FONT_LOCK:
@@ -138,7 +139,7 @@ def render_cards(document, *, font_path=None, title='TECH MAP', subtitle=SUBTITL
             if font_name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont(font_name, str(path)))
             font = pdfmetrics.getFont(font_name)
-            texts = [document['student_display_name'], title, subtitle, stamp_notice, prompt,
+            texts = [document['student_display_name'], title, subtitle, stamp_notice, prompt, empty_message or '',
                      'MAP更新日：' + document['created_on'], '経験日：', '完了日：', ' さん'] + list(document['notices'])
             for row in items:
                 texts.extend([row['technology_display_name'], row['display_status'],
@@ -253,6 +254,8 @@ def render_cards(document, *, font_path=None, title='TECH MAP', subtitle=SUBTITL
                     top += row_height+31
             for page_number, page in enumerate(pages,1):
                 header()
+                if not items:
+                    text(empty_message,36,239,12,width-72,3,accent)
                 for category,group,top,row_height in page:
                     text(category,36,top-22,10,width-72,1,accent)
                     for col,row in enumerate(group):
