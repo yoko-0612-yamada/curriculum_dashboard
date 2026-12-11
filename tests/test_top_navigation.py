@@ -44,17 +44,36 @@ class TopNavigationTests(unittest.TestCase):
         self.assertEqual(self.at.button(key='app_nav_出席').proto.type, 'primary')
 
     def test_month_seats_staged_data_and_return_selection(self):
+        self.f.write('student_schedule.csv', [
+            dict(student_id='DEMO001', weekday='月', slot='1', session_type='授業', week_pattern='毎週'),
+        ])
+        path = self.f.data / 'monthly_schedule.csv'
+        before = path.read_bytes(), path.stat().st_mtime_ns
         self.nav('カレンダー')
         self.assertEqual(self.at.radio(key='page_widget').value, '管理（入力）')
         self.assertEqual(self.at.selectbox(key='admin_section_selector').value, '🗓️ 月スケジュール')
         self.at.number_input(key='monthly_schedule_year').set_value(2026)
         self.at.number_input(key='monthly_schedule_month').set_value(12).run()
+        mode = 'monthly_view_mode_2026_12'
+        self.assertEqual(self.at.radio(key=mode).value, '📅 編集')
+        self.at.radio(key=mode).set_value('⚙ 生成').run()
+        self.check()
+        self.at.button(key='save_monthly_schedule_2026_12').click().run()
+        self.check()
         staged = self.at.session_state['monthly_schedule_edit_df'].copy(deep=True)
-        self.at.session_state['monthly_schedule_edit_dirty'] = True
+        self.assertFalse(staged.empty)
+        self.assertTrue(self.at.session_state['monthly_schedule_edit_dirty'])
         self.nav('座席')
-        self.assertEqual(self.at.radio(key='monthly_view_mode_2026_12').value, '🪑 今日の座席')
+        self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
+        self.assertEqual(self.at.selectbox(key='seat_display_slot').label, '座席図に表示するコマ')
+        self.at.number_input(key='monthly_schedule_month').set_value(11).run()
+        self.check()
+        self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
+        self.assertEqual(self.at.button(key='app_nav_座席').proto.type, 'primary')
+        self.at.number_input(key='monthly_schedule_month').set_value(12).run()
+        self.check()
         self.nav('カレンダー')
-        self.assertEqual(self.at.radio(key='monthly_view_mode_2026_12').value, '📅 編集')
+        self.assertEqual(self.at.radio(key=mode).value, '📅 編集')
         pd.testing.assert_frame_equal(self.at.session_state['monthly_schedule_edit_df'], staged)
         self.assertTrue(self.at.session_state['monthly_schedule_edit_dirty'])
         self.nav('進捗')
@@ -62,8 +81,34 @@ class TopNavigationTests(unittest.TestCase):
         self.nav('カレンダー')
         self.assertEqual(self.at.number_input(key='monthly_schedule_month').value, 12)
         pd.testing.assert_frame_equal(self.at.session_state['monthly_schedule_edit_df'], staged)
-        self.at.radio(key='monthly_view_mode_2026_12').set_value('🪑 今日の座席').run()
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        self.at.radio(key=mode).set_value('🪑 今日の座席').run()
+        self.check()
         self.assertEqual(self.at.button(key='app_nav_座席').proto.type, 'primary')
+        self.assertEqual(self.at.radio(key=mode).value, '🪑 今日の座席')
+
+    def test_seat_shortcut_does_not_hide_mode_after_manual_navigation(self):
+        self.nav('座席')
+        self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
+        self.at.selectbox(key='admin_section_selector').select('👥 生徒管理').run()
+        self.check()
+        self.at.selectbox(key='admin_section_selector').select('🗓️ 月スケジュール').run()
+        self.check()
+        mode = next(r for r in self.at.radio if r.label == '表示する機能')
+        self.assertEqual(mode.options, ['📅 編集', '🪑 今日の座席', '⚙ 生成'])
+        self.at.radio(key=mode.key).set_value('🪑 今日の座席').run()
+        self.check()
+        self.assertEqual(self.at.radio(key=mode.key).value, '🪑 今日の座席')
+        self.assertEqual(self.at.selectbox(key='seat_display_slot').label, '座席図に表示するコマ')
+
+        self.nav('座席')
+        self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
+        self.at.sidebar.radio(key='page_widget').set_value('閲覧').run()
+        self.check()
+        self.at.sidebar.radio(key='page_widget').set_value('管理（入力）').run()
+        self.check()
+        self.assertEqual(self.at.selectbox(key='admin_section_selector').value, '🗓️ 月スケジュール')
+        self.assertTrue(any(r.label == '表示する機能' for r in self.at.radio))
 
     def test_single_slot_seat_registration_can_be_revealed_without_writing(self):
         today = date.today().isoformat()
@@ -85,6 +130,7 @@ class TopNavigationTests(unittest.TestCase):
             self.assertEqual(any(w.key == 'seat_register_slot' for w in self.at.selectbox), visible)
             self.assertEqual(any(w.key == note for w in self.at.text_input), visible)
             self.assertEqual(any(w.key == save for w in self.at.button), visible)
+            self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
     def test_daily_seat_registration_works_with_single_slot_form_hidden(self):

@@ -681,6 +681,7 @@ def navigate_app(destination):
     # 明示的な移動では、以前の一回限りの遷移指示を持ち越さない。
     for key in ("pending_page", "pending_input_mode", "sidebar_view_mode", "pending_admin_section"):
         state.pop(key, None)
+    state.pop("direct_seat_view", None)
     if destination in ("出席", "進捗", "確認"):
         state["pending_page"] = "閲覧"
         state["view_mode_group"] = "たまに見る：確認・一覧" if destination == "確認" else "毎日使う：進捗登録"
@@ -689,9 +690,12 @@ def navigate_app(destination):
     else:
         state["pending_page"] = "管理（入力）"
         state["pending_admin_section"] = "🗓️ 月スケジュール"
-        year = state.get("monthly_schedule_year", date.today().year)
-        month = state.get("monthly_schedule_month", date.today().month)
-        state[f"monthly_view_mode_{year}_{month}"] = "🪑 今日の座席" if destination == "座席" else "📅 編集"
+        if destination == "座席":
+            state["direct_seat_view"] = True
+        else:
+            year = state.get("monthly_schedule_year", date.today().year)
+            month = state.get("monthly_schedule_month", date.today().month)
+            state[f"monthly_view_mode_{year}_{month}"] = "📅 編集"
 
 
 def render_app_navigation(current):
@@ -761,6 +765,7 @@ admin_mode = (page == "管理（入力）")
 
 # 描画位置だけ先に確保し、既存の閲覧モード判定は閲覧画面内で行う。
 if not admin_mode:
+    st.session_state.pop("direct_seat_view", None)
     view_mode_container = st.sidebar.container()
 
 # =========================================================
@@ -16025,6 +16030,7 @@ elif page == "管理（入力）":
     # 🤖 Bot匿名CSV（d367）
     # ---------------------------
     if admin_section != "🗓️ 月スケジュール":
+        st.session_state.pop("direct_seat_view", None)
         render_app_navigation(None)
 
     if admin_section == "🏅 検定MAP":
@@ -21785,16 +21791,19 @@ elif page == "管理（入力）":
         else:
             st.success("🟢 月スケジュール：一覧の未保存変更はありません（入力中のフォームは含みません）。")
 
-        monthly_view_mode = st.radio(
-            "表示する機能",
-            ["📅 編集", "🪑 今日の座席", "⚙ 生成"],
-            horizontal=True,
-            key=f"monthly_view_mode_{target_year}_{target_month}",
-            help=(
-                "月スケジュールと座席管理を同じ画面内で切り替えます。"
-                "回数確認は「📅 編集」内に1か所だけ表示します。"
-            ),
-        )
+        if st.session_state.get("direct_seat_view"):
+            monthly_view_mode = "🪑 今日の座席"
+        else:
+            monthly_view_mode = st.radio(
+                "表示する機能",
+                ["📅 編集", "🪑 今日の座席", "⚙ 生成"],
+                horizontal=True,
+                key=f"monthly_view_mode_{target_year}_{target_month}",
+                help=(
+                    "月スケジュールと座席管理を同じ画面内で切り替えます。"
+                    "回数確認は「📅 編集」内に1か所だけ表示します。"
+                ),
+            )
 
         render_app_navigation("座席" if monthly_view_mode == "🪑 今日の座席" else "カレンダー" if monthly_view_mode == "📅 編集" else None)
 
