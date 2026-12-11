@@ -80,6 +80,101 @@ class MonthlyCountUiTests(unittest.TestCase):
         at.run(); self.assertFalse(at.exception,[e.message for e in at.exception])
         return at
 
+    def launch_from_calendar(self, f):
+        at = AppTest.from_file(str(f.app), default_timeout=40)
+        at.session_state['auth_ok'] = True
+        at.run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        at.button(key='app_nav_カレンダー').click().run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        at.number_input(key='monthly_schedule_year').set_value(2026)
+        at.number_input(key='monthly_schedule_month').set_value(10).run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        return at
+
+    def assert_confirmation_ui(self, at, status, *, disabled):
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        self.assertIn(f'月の確定状態｜{status}', [expander.label for expander in at.expander])
+        button = at.button(key='confirm_month_2026-10')
+        self.assertEqual(button.label, '予定のない日も含めて、この月を確定する')
+        self.assertEqual(button.disabled, disabled)
+
+    def test_empty_month_confirmation_waits_for_batch_save(self):
+        f = self.fixture()
+        f.write('student_schedule.csv', [
+            dict(student_id='DEMO001', weekday='月', slot='1', session_type='授業', week_pattern='毎週')
+        ])
+        csv = f.data / 'monthly_schedule.csv'
+        confirmation = f.data / 'monthly_schedule_confirmation.json'
+        before = csv.read_bytes(), csv.stat().st_mtime_ns
+        at = self.launch_from_calendar(f)
+        self.assert_confirmation_ui(at, '未確定', disabled=False)
+        self.assertTrue(any('固定予定を補わず' in caption.value for caption in at.caption))
+
+        at.button(key='confirm_month_2026-10').click().run()
+        self.assert_confirmation_ui(at, '確定待ち（未保存）', disabled=True)
+        self.assertEqual((csv.read_bytes(), csv.stat().st_mtime_ns), before)
+        self.assertFalse(confirmation.exists())
+
+        at.button(key='save_monthly_schedule_batch').click().run()
+        self.assert_confirmation_ui(at, '確定済み（保存済み）', disabled=True)
+        self.assertEqual((csv.read_bytes(), csv.stat().st_mtime_ns), before)
+        self.assertEqual(json.loads(confirmation.read_text())['confirmed_months'], ['2026-10'])
+
+    def test_generation_stages_confirmation_without_separate_click(self):
+        f = self.fixture()
+        f.write('student_schedule.csv', [
+            dict(student_id='DEMO001', weekday='月', slot='1', session_type='授業', week_pattern='毎週')
+        ])
+        csv = f.data / 'monthly_schedule.csv'
+        confirmation = f.data / 'monthly_schedule_confirmation.json'
+        before = csv.read_bytes(), csv.stat().st_mtime_ns
+        at = self.launch_from_calendar(f)
+        at.radio(key='monthly_view_mode_2026_10').set_value('⚙ 生成').run()
+        self.assert_confirmation_ui(at, '未確定', disabled=False)
+        self.assertTrue(any('別の確定操作は不要' in caption.value for caption in at.caption))
+
+        reflect_key = 'save_monthly_schedule_2026_10'
+        at.button(key=reflect_key).click().run()
+        self.assert_confirmation_ui(at, '確定待ち（未保存）', disabled=True)
+        staged = at.session_state['monthly_schedule_edit_df'].copy()
+        self.assertFalse(staged.empty)
+        self.assertEqual((csv.read_bytes(), csv.stat().st_mtime_ns), before)
+        self.assertFalse(confirmation.exists())
+
+        at.button(key='save_monthly_schedule_batch').click().run()
+        self.assert_confirmation_ui(at, '確定済み（保存済み）', disabled=True)
+        pd.testing.assert_frame_equal(
+            pd.read_csv(csv, dtype=str, keep_default_na=False), staged, check_dtype=False
+        )
+        self.assertEqual(json.loads(confirmation.read_text())['confirmed_months'], ['2026-10'])
+
+        saved = csv.read_bytes(), confirmation.read_bytes()
+        at.button(key=reflect_key).click().run()
+        self.assert_confirmation_ui(at, '確定済み（保存済み）・一覧の変更は未保存', disabled=True)
+        self.assertEqual((csv.read_bytes(), confirmation.read_bytes()), saved)
+
+    def test_saving_manual_rows_confirms_only_the_changed_day(self):
+        f = self.fixture()
+        at = self.launch_from_calendar(f)
+        self.assert_confirmation_ui(at, '未確定', disabled=False)
+        # Stage a manual row at the dialog's handoff since AppTest reruns the entire script.
+        staged = at.session_state['monthly_schedule_edit_df']
+        at.session_state['monthly_schedule_edit_df'] = pd.DataFrame([
+            dict(student_id='DEMO001', date='2026-10-15', slot='1', session_type='授業', reason='通常')
+        ]).reindex(columns=staged.columns, fill_value='')
+        at.session_state['monthly_schedule_edit_dirty'] = True
+        at.run()
+        self.assert_confirmation_ui(at, '未確定', disabled=False)
+
+        at.button(key='save_monthly_schedule_batch').click().run()
+        self.assert_confirmation_ui(at, '未確定', disabled=False)
+        confirmation = json.loads((f.data / 'monthly_schedule_confirmation.json').read_text())
+        self.assertEqual(confirmation['confirmed_months'], [])
+        self.assertEqual(confirmation['confirmed_dates'], ['2026-10-15'])
+        rows = pd.read_csv(f.data / 'monthly_schedule.csv', dtype=str)
+        self.assertEqual(rows['date'].tolist(), ['2026-10-15'])
+
     def test_main_cross_and_generation_share_counts_and_targets(self):
         f=self.fixture()
         f.write('students.csv',[dict(student_id=sid,display_name=sid,is_active=flag,join_date=start,leave_date=end,number_of_times='4')

@@ -21810,15 +21810,28 @@ elif page == "管理（入力）":
         if monthly_view_mode in ("📅 編集", "⚙ 生成"):
             confirmation = load_monthly_schedule_confirmation()
             target_month_key = f"{target_year:04d}-{target_month:02d}"
-            with st.expander("月の確定状態", expanded=False):
-                if target_month_key in confirmation["confirmed_months"]:
-                    st.caption("この月は確定済みです。月予定にない日は予定0件として扱います。")
-                elif target_month_key in st.session_state.get(monthly_pending_confirmation_key, []):
-                    st.caption("この月の確定は未保存です。画面下の保存で確定します。")
-                else:
-                    st.caption("この月全体の確定状態は未記録です。過去の予定から自動判定はしません。")
-                st.caption("現在の月予定を変えずに、予定のない日も含めて確定できます。個別編集の保存では変更した日だけが確定します。")
-                if st.button('この月の確定を一覧へ反映（未保存・0件の日も含む）', key=f"confirm_month_{target_month_key}"):
+            month_confirmed = target_month_key in confirmation["confirmed_months"]
+            month_confirmation_pending = target_month_key in st.session_state.get(monthly_pending_confirmation_key, [])
+            if month_confirmed:
+                month_confirmation_status = "確定済み（保存済み）"
+                if month_confirmation_pending:
+                    month_confirmation_status += "・一覧の変更は未保存"
+            elif month_confirmation_pending:
+                month_confirmation_status = "確定待ち（未保存）"
+            else:
+                month_confirmation_status = "未確定"
+            with st.expander(f"月の確定状態｜{month_confirmation_status}", expanded=False):
+                st.caption("月全体を確定すると、月予定が空白の日は固定予定を補わず、予定なしとして扱います。")
+                if month_confirmation_pending:
+                    st.caption("別の確定操作は不要です。下の「月予定一覧を保存」で反映します。")
+                elif not month_confirmed:
+                    st.caption("ボタンを押しただけでは未保存です。下の「月予定一覧を保存」で確定します。")
+                    st.caption("月全体を確定しない場合、個別編集で新たに確定するのは変更した日だけです。")
+                if st.button(
+                    "予定のない日も含めて、この月を確定する",
+                    key=f"confirm_month_{target_month_key}",
+                    disabled=month_confirmed or month_confirmation_pending,
+                ):
                     pending_months = set(st.session_state.get(monthly_pending_confirmation_key, []))
                     pending_months.add(target_month_key)
                     st.session_state[monthly_pending_confirmation_key] = sorted(pending_months)
@@ -24355,7 +24368,8 @@ elif page == "管理（入力）":
                     st.info("授業予定がありません。")
 
                 if not generated_df.empty:
-                    st.warning("反映すると、同じ年月の monthly_schedule.csv 既存データを置き換えます。")
+                    st.warning("反映すると、同じ年月の月予定を一覧上で置き換えます。")
+                    st.caption("月全体の確定も保存待ちになります。別の確定操作は不要です。最後に「月予定一覧を保存」を押してください。")
                     if st.button('📅 固定予定を月予定一覧へ反映（未保存）', key=f"save_monthly_schedule_{target_year}_{target_month}"):
                         if generated_df.duplicated(["student_id", "date", "slot"], keep=False).any():
                             st.error("生成予定に重複予定があります。同じ生徒・日付・コマの固定予定を確認してください。反映していません。")
@@ -24385,7 +24399,7 @@ elif page == "管理（入力）":
                         st.session_state[monthly_pending_confirmation_key] = sorted(pending_months)
                         st.success(
                             f"{target_year}年{target_month}月の固定スケジュールを"
-                            "編集用カレンダーに反映しました。最後に一括保存してください。"
+                            "月確定と一緒に一覧へ反映しました。「月予定一覧を保存」を押すまで未保存です。"
                         )
                         st.rerun()
 
