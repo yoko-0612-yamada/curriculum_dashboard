@@ -123,7 +123,8 @@ class CertificationTests(TestCase):
         r=self.review();r['items'][0]['certification_id']='unknown'
         with self.assertRaises(PdfError):pdf.generate_pdf(r)
     def test_additional_catalog_paginates(self):
-        extra=[dict(cm.CATALOG[-1],certification_id='fake_'+str(i),name='架空'+str(i),order=6+i) for i in range(12)]
+        template=next(r for r in cm.CATALOG if r['certification_id']=='python_3')
+        extra=[dict(template,certification_id='fake_'+str(i),name='架空'+str(i),order=max(r['order'] for r in cm.CATALOG)+1+i) for i in range(12)]
         with patch.object(cm,'CATALOG',(*cm.CATALOG,*extra)):
             self.assertEqual(len(PdfReader(BytesIO(pdf.generate_pdf(self.review()))).pages),1)
             for definition in extra:
@@ -240,7 +241,8 @@ class CertificationTests(TestCase):
         items=[dict(technology_id=i['certification_id'],technology_display_name=i['name'],
                     display_order=i['order'],icon_key=i['icon'],category=i['category'],
                     description=i['description'],display_status='合格' if i['passed'] else '',
-                    milestone_event_date=i['exam_date']) for i in r['items']]
+                    milestone_event_date=i['exam_date']) for i in r['items'] if i['certification_id'] in
+               ('scratch_entry','scratch_bronze','scratch_silver','scratch_gold','python_3')]
         old_bytes=render_cards(dict(student_display_name=r['student_display_name'],created_on='2026-01-04',
                                    items=items,notices=[]),title='CERTIFICATION MAP')
         meta=dict(kind='certification',student_key=out.student_key('A'),signature=r['signature'],digest=hashlib.sha256(old_bytes).hexdigest())
@@ -269,3 +271,57 @@ class CertificationTests(TestCase):
         self.assertEqual(before,(p.read_bytes(),p.stat().st_mtime_ns))
         self.assertEqual(records,{q.name:(q.read_bytes(),q.stat().st_mtime_ns) for q in self.data.glob('*.csv')})
         self.publish();self.assertEqual(records,{q.name:(q.read_bytes(),q.stat().st_mtime_ns) for q in self.data.glob('*.csv')})
+
+    def test_pken_catalog_ids_and_additional_source(self):
+        definitions=cm.catalog();ids=[r['certification_id'] for r in definitions]
+        self.assertEqual(ids,['scratch_entry','scratch_bronze','scratch_silver','scratch_gold','python_3','pken_3','pken_2'])
+        for key,grade in [('pken_3','3'),('pken_2','2')]:
+            row=next(r for r in definitions if r['certification_id']==key)
+            self.assertEqual((row['source'],row['category'],row['grade'],row['name']),('additional','P検',grade,grade+'級'))
+
+    def test_pken_two_only_never_infers_three(self):
+        cr.save(self.data,cr.make_record('A','pken_2',None))
+        self.assertFalse(self.item('pken_3')['passed']);self.assertFalse(self.item('python_3')['passed'])
+        data=self.publish()['data'];text=self.text(data)
+        self.assertIn('P検',text);self.assertIn('2級',text)
+        for excluded in ('3級','Python','Scratch','受験日：','pken_2'):self.assertNotIn(excluded,text)
+        self.assertEqual(self.stamp_count(data),1)
+
+    def test_pken_each_grade_correction_cancellation_and_pdf(self):
+        scratch=self.data/'kentei_results.csv';before=(scratch.read_bytes(),scratch.stat().st_mtime_ns)
+        for key in ('pken_3','pken_2'):
+            with self.subTest(certification=key):
+                first=cr.make_record('A',key,'2026-01-02');cr.save(self.data,first)
+                self.assertIn('受験日：2026-01-02',self.text(self.publish()['data']))
+                corrected=cr.make_record('A',key,'2026-01-03',source=first,action='correction');cr.save(self.data,corrected)
+                self.assertIsNone(out.current_pdf(self.data,self.review()))
+                text=self.text(self.publish()['data']);self.assertIn('受験日：2026-01-03',text);self.assertNotIn('受験日：2026-01-02',text)
+                cancelled=cr.make_record('A',key,None,source=corrected,action='cancellation');cr.save(self.data,cancelled)
+                self.assertFalse(self.item(key)['passed'])
+                text=self.text(self.publish()['data']);self.assertIn(pdf.EMPTY_MESSAGE,text);self.assertNotIn('P検',text)
+                history=[r for r in cr.load(self.data/'additional_certification_results.csv').to_dict('records') if r['record_id']==first['record_id']]
+                self.assertEqual(history,[first,corrected,cancelled])
+        self.assertEqual(before,(scratch.read_bytes(),scratch.stat().st_mtime_ns))
+
+    def test_pken_duplicate_guard_and_other_results_independent(self):
+        self.scratch([['A','3','合格','2026-01-02']]);python=self.add()
+        b=cr.make_record('B','pken_2','2026-01-02');cr.save(self.data,b);saved_b=self.publish('B')
+        before=(saved_b['path'].read_bytes(),saved_b['path'].stat().st_mtime_ns)
+        first=cr.make_record('A','pken_3','2026-01-02');cr.save(self.data,first)
+        self.assertFalse(cr.save(self.data,first))
+        with self.assertRaises(ValueError):cr.save(self.data,cr.make_record('A','pken_3','2026-01-03'))
+        cr.save(self.data,cr.make_record('A','pken_2','2026-01-03'))
+        data=self.publish()['data'];self.assertEqual(self.stamp_count(data),4)
+        for key in ('scratch_bronze','python_3','pken_3','pken_2'):self.assertTrue(self.item(key)['passed'])
+        self.assertEqual(self.item('python_3')['records'],[python])
+        self.assertEqual(before,(saved_b['path'].read_bytes(),saved_b['path'].stat().st_mtime_ns))
+
+    def test_catalog_extension_marks_old_pdf_stale_without_changing_records(self):
+        self.add();path=self.data/'additional_certification_results.csv';before=(path.read_bytes(),path.stat().st_mtime_ns)
+        previous=tuple(r for r in cm.CATALOG if not r['certification_id'].startswith('pken_'))
+        with patch.object(cm,'CATALOG',previous):old=self.publish()
+        old_file=(old['path'].read_bytes(),old['path'].stat().st_mtime_ns)
+        self.assertIsNone(out.current_pdf(self.data,self.review()))
+        self.assertEqual(old_file,(old['path'].read_bytes(),old['path'].stat().st_mtime_ns))
+        updated=self.publish();self.assertEqual(updated['path'],old['path']);self.assertNotIn('P検',self.text(updated['data']))
+        self.assertEqual(before,(path.read_bytes(),path.stat().st_mtime_ns))

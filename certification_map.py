@@ -14,6 +14,8 @@ CATALOG = (
     dict(certification_id='scratch_silver', name='Silver（2級）', grade='2', source='scratch', description='Scratchを使うプログラミング検定', order=3, category='ジュニア・プログラミング検定（Scratch）', icon='scratch', color='#708595'),
     dict(certification_id='scratch_gold', name='Gold（1級）', grade='1', source='scratch', description='Scratchを使うプログラミング検定', order=4, category='ジュニア・プログラミング検定（Scratch）', icon='scratch', color='#AA8525'),
     dict(certification_id='python_3', name='3級', grade='3', source='additional', description='Pythonを使うプログラミング検定', order=5, category='Pythonプログラミング能力認定試験', icon='python', color='#287D78'),
+    dict(certification_id='pken_3', name='3級', grade='3', source='additional', description='P検の合格記録', order=6, category='P検', icon='html_css', color='#287D78'),
+    dict(certification_id='pken_2', name='2級', grade='2', source='additional', description='P検の合格記録', order=7, category='P検', icon='html_css', color='#287D78'),
 )
 
 

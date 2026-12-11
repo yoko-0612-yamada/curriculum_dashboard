@@ -18,6 +18,12 @@ Python等は `data/additional_certification_results.csv` のみへ記録しま�
 項目は `event_id, record_id, student_id, certification_id, action, exam_date, recorded_at, target_event_id`。
 固定IDと表示名を分離し、Scratch3級とPython3級を区別します。
 
+追加検定の選択肢はPython 3級、P検 3級（`pken_3`）、P検 2級（`pken_2`）です。
+P検も同じ登録・受験日訂正・取消操作と保存保護を使用し、既存のScratch結果管理には追加しません。
+PDF出力後に訂正・取消を行う場合は、リストから対象のP検を選び直してください（既存画面の選択初期化は変更しません）。
+有効な合格記録だけをPDFへ掲載し、P検2級から3級の合格を補いません。既存のウィンドウ型アイコンと青緑色を再利用します。
+定義追加は既存のsignatureへ反映されるため、以前のPDFは再出力が必要と判定されますが、自動生成・削除・上書きはしません。
+
 `record / correction / cancellation` を追記し、元の記録は削除・更新しません。日付不明は空欄です。
 同じ生徒・検定に有効な合格がある場合は再登録せず、日付の訂正または取消を使います。
 同じ受験日の訂正や同一保存要求を繰り返しても記録を増やしません。

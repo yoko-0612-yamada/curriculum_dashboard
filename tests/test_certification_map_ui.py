@@ -107,6 +107,39 @@ render(st,DATA,status)
         self.a.button(key='cert_publish').click().run();self.ok()
         self.assertTrue(self.a.get('download_button'));self.assertEqual(output.metadata(p)['output_version'],output.OUTPUT_VERSION)
 
+    def test_pken_choices_register_correct_cancel_and_output(self):
+        from io import BytesIO
+        from pypdf import PdfReader
+        choices=self.a.selectbox(key='cert_add_type')
+        self.assertIn('P検 ／ 3級',choices.options);self.assertIn('P検 ／ 2級',choices.options)
+        original=(self.data/'kentei_results.csv').read_bytes()
+        def publish_text():
+            self.a.button(key='cert_publish').click().run();self.ok()
+            self.assertTrue(self.a.get('download_button'))
+            p=next((self.root/'pdfs'/'CERTIFICATION_MAP').glob('*.pdf'))
+            return '\n'.join(p.extract_text() for p in PdfReader(BytesIO(p.read_bytes())).pages)
+        for key in ('pken_3','pken_2'):
+            with self.subTest(certification=key):
+                self.a.selectbox(key='cert_add_type').set_value(key).run();self.ok()
+                self.day().set_value(date(2026,1,2)).run();self.save()
+                self.assertEqual(self.rows()[-1]['certification_id'],key)
+                text=publish_text();self.assertIn('P検',text);self.assertIn('受験日：2026-01-02',text)
+                self.a.selectbox(key='cert_add_type').set_value(key).run();self.ok()
+                self.a.button(key='cert_correct').click().run();self.day().set_value(date(2026,1,3)).run();self.save()
+                self.assertEqual(self.rows()[-1]['action'],'correction')
+                self.assertIn('受験日：2026-01-03',publish_text())
+                self.a.selectbox(key='cert_add_type').set_value(key).run();self.ok()
+                self.a.button(key='cert_cancel').click().run();self.checkbox('cert_confirm_').check().run();self.save()
+                self.assertEqual(self.rows()[-1]['action'],'cancellation');self.assertNotIn('P検',publish_text())
+        self.assertEqual(original,(self.data/'kentei_results.csv').read_bytes())
+
+    def test_switching_pken_grade_discards_unsaved_date_input(self):
+        self.a.selectbox(key='cert_add_type').set_value('pken_3').run()
+        self.checkbox('cert_unknown_').check().run()
+        self.a.selectbox(key='cert_add_type').set_value('pken_2').run();self.ok()
+        self.assertFalse(self.checkbox('cert_unknown_').value)
+        self.assertEqual(self.rows(),[])
+
 
 class DashboardEntryTests(TestCase):
     def setUp(self):
