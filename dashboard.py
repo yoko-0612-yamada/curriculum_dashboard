@@ -6754,7 +6754,10 @@ def render_integrated_seat_view(monthly_schedule):
     else:
         st.info("このコマの予定はありません。")
 
-    with st.expander("補助：1コマずつ席を登録する", expanded=False):
+    if st.checkbox(
+        "補助：1コマずつ席を登録する（席メモ）を表示",
+        key="show_single_slot_seat_registration",
+    ):
 
         st.markdown("### 今日の席を登録")
 

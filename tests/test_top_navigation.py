@@ -1,4 +1,5 @@
 """Top shortcuts use the existing routes; all app writes stay in temporary data."""
+from datetime import date
 import unittest
 import pandas as pd
 from streamlit.testing.v1 import AppTest
@@ -63,6 +64,68 @@ class TopNavigationTests(unittest.TestCase):
         pd.testing.assert_frame_equal(self.at.session_state['monthly_schedule_edit_df'], staged)
         self.at.radio(key='monthly_view_mode_2026_12').set_value('🪑 今日の座席').run()
         self.assertEqual(self.at.button(key='app_nav_座席').proto.type, 'primary')
+
+    def test_single_slot_seat_registration_can_be_revealed_without_writing(self):
+        today = date.today().isoformat()
+        self.f.write('seat_assignments.csv', [
+            dict(date=today, slot='1', seat_no='1', student_id='DEMO001', note='架空の既存席メモ'),
+        ])
+        path = self.f.data / 'seat_assignments.csv'
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        toggle = 'show_single_slot_seat_registration'
+        note = f'seat_note_{today}_1_1'
+        save = f'save_seats_{today}_1'
+
+        self.nav('座席')
+        self.assertFalse(self.at.checkbox(key=toggle).value)
+        for visible in (False, True, False, True):
+            if self.at.checkbox(key=toggle).value != visible:
+                self.at.checkbox(key=toggle).set_value(visible).run()
+                self.check()
+            self.assertEqual(any(w.key == 'seat_register_slot' for w in self.at.selectbox), visible)
+            self.assertEqual(any(w.key == note for w in self.at.text_input), visible)
+            self.assertEqual(any(w.key == save for w in self.at.button), visible)
+            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
+    def test_daily_seat_registration_works_with_single_slot_form_hidden(self):
+        today = date.today().isoformat()
+        self.f.write('students.csv', [
+            dict(student_id=sid, display_name=f'架空生徒{sid}', is_active='true')
+            for sid in ('DEMO001', 'DEMO002')
+        ])
+        self.f.write('monthly_schedule.csv', [
+            dict(date=today, slot='1', student_id=sid, session_type='授業')
+            for sid in ('DEMO001', 'DEMO002')
+        ])
+        self.nav('座席')
+        self.assertFalse(self.at.checkbox(key='show_single_slot_seat_registration').value)
+
+        self.at.selectbox(key='default_seat_student').set_value('DEMO001').run()
+        self.at.selectbox(key='default_seat_no').set_value('1').run()
+        self.at.button(key='save_default_seat').click().run()
+        self.check()
+        defaults = pd.read_csv(self.f.data / 'default_seats.csv', dtype=str)
+        self.assertEqual(defaults.set_index('student_id')['default_seat_no'].to_dict(), {'DEMO001': '1'})
+
+        self.at.selectbox(key=f'seat_grid_{today}_1_2').set_value('DEMO002').run()
+        self.at.button(key=f'save_seat_grid_{today}').click().run()
+        self.check()
+        path = self.f.data / 'seat_assignments.csv'
+        saved = pd.read_csv(path, dtype=str)
+        self.assertEqual(saved[['student_id', 'seat_no']].values.tolist(), [['DEMO002', '2']])
+
+        self.at.button(key=f'auto_assign_default_seats_{today}').click().run()
+        self.check()
+        self.assertEqual(self.at.selectbox(key=f'seat_grid_{today}_1_1').value, 'DEMO001')
+        self.at.selectbox(key=f'seat_grid_{today}_1_3').set_value('DEMO001').run()
+        self.check()
+        self.assertEqual(self.at.selectbox(key=f'seat_grid_{today}_1_1').value, '')
+        self.at.button(key=f'save_seat_grid_{today}').click().run()
+        self.check()
+        saved = pd.read_csv(path, dtype=str)
+        self.assertEqual(saved[['student_id', 'seat_no']].values.tolist(), [
+            ['DEMO002', '2'], ['DEMO001', '3'],
+        ])
 
     def test_existing_pending_page_overrides_old_widget_and_admin_menu(self):
         self.at.session_state['pending_page'] = '管理（入力）'
