@@ -129,6 +129,7 @@ class TechMapUiTests(unittest.TestCase):
         self.f.write('students.csv',[dict(student_id='DEMO001',display_name='退会済み架空生徒',is_active='false',join_date='2020-01-01',leave_date='2021-01-01')])
         self.f.write('curriculum_progress.csv',[dict(student_id='UNKNOWN',course_id='DEMO_C01',task_id='DEMO_T01',is_done='true',is_skip='false',done_date='2026-01-01')])
         a=self.launch()
+        a.checkbox(key='admin_include_inactive').check().run()
         self.assertTrue(any('退会' in x for x in a.selectbox(key='tech_map_student').options))
         a.selectbox(key='tech_map_student').set_value('UNKNOWN').run()
         self.assertFalse(a.exception)

@@ -8,11 +8,16 @@ import certification_map_output as output
 from tech_map_update import load_output, save_output
 
 
-def render(st,directory,status_display):
+def render(st,directory,status_display,*,excluded_student_ids=()):
     st.subheader('検定MAP')
     try:
-        sources=model.read_sources(directory);entries=model.options(sources,status_display)
-        if not entries:st.warning('生徒を確認できません。生徒マスタを確認してください。');return
+        sources=model.read_sources(directory);entries=model.options(sources,status_display,excluded_student_ids=excluded_student_ids)
+        previous=st.session_state.get('certification_student')
+        if previous not in entries:
+            for key in ('certification_student','certification_draft','certification_flash','certification_pdf_failure'):
+                st.session_state.pop(key,None)
+            if previous:st.info('選択していた生徒が候補から外れました。対象を選び直してください。')
+        if not entries:st.info('現在の条件に合う生徒がいません。サイドバーの生徒候補設定と生徒マスタを確認してください。');return
         ids=sorted(entries,key=lambda sid:(entries[sid]['state']!='在籍',entries[sid]['name'],sid))
         if st.session_state.get('certification_student') not in ids:st.session_state['certification_student']=ids[0]
         sid=st.selectbox('検定MAPの生徒',ids,format_func=lambda sid:entries[sid]['name']+' ／ '+entries[sid]['state']+'（'+sid+'）',key='certification_student')

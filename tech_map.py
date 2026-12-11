@@ -63,7 +63,7 @@ def normalized(frame):
     return out.apply(lambda col:col.str.strip())
 
 
-def student_options(sources, status_display, today):
+def student_options(sources, status_display, today, *, excluded_student_ids=()):
     """Master and all readable evidence IDs, including retired/unknown students."""
     entries={}
     master=sources['students']
@@ -83,7 +83,9 @@ def student_options(sources, status_display, today):
         for sid in normalized(source.frame).student_id:
             if sid and sid not in entries:
                 entries[sid]=dict(name=sid,state='マスタ未登録／履歴のみ／確認不能',warning='生徒マスタと対応を確認してください')
-    return entries
+    # Filter last: history must not reintroduce a student excluded by the sidebar.
+    excluded=set(excluded_student_ids)
+    return {sid:entry for sid,entry in entries.items() if sid not in excluded}
 
 
 def extract_facts(sources, sid, resolve_history_ids, active_task_mask):
@@ -196,7 +198,7 @@ def group_technologies(facts, mapping=TECHNOLOGIES):
     return groups,[r for r in facts['courses'] if r['course_id'] not in assigned]
 
 
-def render(st,directory,status_display,resolve_history_ids,active_task_mask):
+def render(st,directory,status_display,resolve_history_ids,active_task_mask,*,excluded_student_ids=()):
     st.subheader('TECH MAP確認')
     main=st.container()
     feedback=main.container()
@@ -236,9 +238,17 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask):
         event_frame=events.load(Path(directory)/'tech_map_events.csv')
         option_sources=dict(sources,tech_map_events=Source('ok',event_frame))
     except (ValueError,OSError,UnicodeError): option_sources=sources
-    entries=student_options(option_sources,status_display,date.today())
+    entries=student_options(option_sources,status_display,date.today(),excluded_student_ids=excluded_student_ids)
     with main:
-        if not entries: st.info('確認できる生徒IDがありません。読込状態を確認してください。'); return
+        previous=st.session_state.get('tech_map_student')
+        if previous not in entries:
+            for key in ('tech_map_student','tech_map_confirmed_review','tech_map_generated_pdf',
+                        'tech_map_event_operation','tech_map_event_success'):
+                st.session_state.pop(key,None)
+            if previous: st.info('選択していた生徒が候補から外れました。対象を選び、再確認してください。')
+        if not entries:
+            st.info('現在の条件に合う生徒がいません。サイドバーの生徒候補設定と読込状態を確認してください。')
+            return
         ids=sorted(entries,key=lambda x:(entries[x]['state']!='在籍',entries[x]['name'],x))
         if st.session_state.get('tech_map_student') not in ids: st.session_state['tech_map_student']=ids[0]
         duplicate_names={v['name'] for v in entries.values() if sum(x['name']==v['name'] for x in entries.values())>1}

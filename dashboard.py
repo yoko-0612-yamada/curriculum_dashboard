@@ -16024,12 +16024,14 @@ elif page == "管理（入力）":
 
     if admin_section == "🏅 検定MAP":
         from certification_map_ui import render as render_certification_map
-        render_certification_map(st, DATA_DIR, student_status_display)
+        render_certification_map(st, DATA_DIR, student_status_display,
+                                 excluded_student_ids=set(students["student_id"]) - set(admin_students_for_pick["student_id"]))
 
     if admin_section == "🧭 TECH MAP確認":
         from tech_map import render as render_tech_map
         render_tech_map(st, DATA_DIR, student_status_display,
-                        resolve_course_history_ids, active_curriculum_task_mask)
+                        resolve_course_history_ids, active_curriculum_task_mask,
+                        excluded_student_ids=set(students["student_id"]) - set(admin_students_for_pick["student_id"]))
 
     if admin_section == "💬 NEXT STAGE":
         from next_stage import render as render_next_stage

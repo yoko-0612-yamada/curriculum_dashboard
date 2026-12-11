@@ -47,9 +47,9 @@ def read_sources(directory):
     return students,scratch,additional
 
 
-def options(sources,status_display):
+def options(sources,status_display,*,excluded_student_ids=()):
     students,scratch,additional=sources
-    return student_options(dict(students=students,kentei_results=scratch,additional=Source('ok',additional)),status_display,date.today())
+    return student_options(dict(students=students,kentei_results=scratch,additional=Source('ok',additional)),status_display,date.today(),excluded_student_ids=excluded_student_ids)
 
 
 def exam_day(value):
