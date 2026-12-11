@@ -4303,6 +4303,11 @@ def ensure_students_optional_cols(students: pd.DataFrame) -> pd.DataFrame:
     return students
 
 
+def admin_student_candidate_mask(students_csv: pd.DataFrame) -> pd.Series:
+    """Apply the management candidate rule to the default CSV parse of the master."""
+    return student_legacy_active_mask(ensure_students_optional_cols(sanitize_df(students_csv)))
+
+
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
 def session_mark(v: str) -> str:
     if str(v).strip().lower() in ["self", "selfstudy", "自習"]:
@@ -15952,13 +15957,10 @@ elif page == "管理（入力）":
         value=False,
         key="admin_include_inactive",
     )
+    admin_map_candidate_mask = None if admin_include_inactive else admin_student_candidate_mask
     admin_students_for_pick = students.copy()
-
-
-    if (not admin_include_inactive) and ("is_active" in admin_students_for_pick.columns):
-        admin_students_for_pick = admin_students_for_pick[
-            admin_students_for_pick["is_active"].fillna("").astype(str).str.strip().str.lower().replace("", "true").isin(["true", "1", "yes"])
-        ].copy()
+    if not admin_include_inactive:
+        admin_students_for_pick = admin_students_for_pick[student_legacy_active_mask(admin_students_for_pick)].copy()
 
     override_passed_lock = st.session_state.get("override_passed_lock", False)  # (v6.5.5) 2重生成防止
 
@@ -16025,13 +16027,13 @@ elif page == "管理（入力）":
     if admin_section == "🏅 検定MAP":
         from certification_map_ui import render as render_certification_map
         render_certification_map(st, DATA_DIR, student_status_display,
-                                 excluded_student_ids=set(students["student_id"]) - set(admin_students_for_pick["student_id"]))
+                                 student_candidate_mask=admin_map_candidate_mask)
 
     if admin_section == "🧭 TECH MAP確認":
         from tech_map import render as render_tech_map
         render_tech_map(st, DATA_DIR, student_status_display,
                         resolve_course_history_ids, active_curriculum_task_mask,
-                        excluded_student_ids=set(students["student_id"]) - set(admin_students_for_pick["student_id"]))
+                        student_candidate_mask=admin_map_candidate_mask)
 
     if admin_section == "💬 NEXT STAGE":
         from next_stage import render as render_next_stage

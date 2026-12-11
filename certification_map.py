@@ -29,9 +29,12 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
 
-def read_sources(directory):
+def read_sources(directory, *, include_candidate_frame=False):
     root=Path(directory)
-    students=read_source(root/'students.csv',['student_id','display_name'])
+    students = read_source(
+        root / 'students.csv', ['student_id', 'display_name'],
+        include_candidate_frame=include_candidate_frame,
+    )
     scratch_path=root/'kentei_results.csv'
     scratch=read_source(scratch_path,['student_id','grade'])
     # Legacy files may omit result and date; identity and grade must still be present.
@@ -47,9 +50,13 @@ def read_sources(directory):
     return students,scratch,additional
 
 
-def options(sources,status_display,*,excluded_student_ids=()):
+def options(sources,status_display,*,excluded_student_ids=(),student_candidate_mask=None):
     students,scratch,additional=sources
-    return student_options(dict(students=students,kentei_results=scratch,additional=Source('ok',additional)),status_display,date.today(),excluded_student_ids=excluded_student_ids)
+    return student_options(
+        dict(students=students,kentei_results=scratch,additional=Source('ok',additional)),
+        status_display,date.today(),excluded_student_ids=excluded_student_ids,
+        student_candidate_mask=student_candidate_mask,
+    )
 
 
 def exam_day(value):

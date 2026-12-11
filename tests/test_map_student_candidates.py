@@ -107,6 +107,110 @@ class MapCandidateUiTests(TestCase):
                 self.assertEqual(len(a.selectbox(key=key).options),4)
                 self.toggle(a,True);self.assertEqual(len(a.selectbox(key=key).options),7)
 
+    def test_candidate_flags_follow_management_csv_inference(self):
+        cases = (
+            ('整数列', 'utf-8', [('2', '1'), ('002', '0')], {'2'}),
+            ('数値と空欄の列', 'utf-8', [('2', '1'), ('002', ''), ('010', '0')], {'002'}),
+            ('NAと文字列の列', 'cp932', [('2', 'false'), ('002', 'true'), ('NA', 'NA')], {'002', 'NA'}),
+        )
+        (self.data/'tech_map_events.csv').unlink()
+        for case, encoding, values, eligible in cases:
+            names = {sid: f'架空ID[{sid}]' for sid, _ in values}
+            self.f.write('students.csv', [
+                dict(student_id=sid, display_name=names[sid], is_active=flag)
+                for sid, flag in values
+            ])
+            if encoding == 'cp932':
+                master = self.data/'students.csv'
+                master.write_bytes(master.read_text(encoding='utf-8').encode(encoding))
+            self.f.write('curriculum_progress.csv', [
+                dict(student_id=sid, course_id='DEMO_C01',
+                     task_id='DEMO_T01' if sid == 'NA' else 'DEMO_T02',
+                     is_done='true', is_skip='false', done_date='2026-01-01')
+                for sid in names
+            ])
+            self.f.write('kentei_results.csv', [
+                dict(student_id=sid, grade='3' if sid == 'NA' else '2',
+                     result='合格', pass_date='2026-01-01')
+                for sid in names
+            ])
+            before = self.snapshot()
+            eligible_names = {names[sid] for sid in eligible}
+            for section, key in MAPS:
+                with self.subTest(case=case, map=section):
+                    app = self.fixture.launch(section)
+                    self.assertFalse(app.checkbox(key='admin_include_inactive').value)
+                    options = app.selectbox(key=key).options
+                    self.assertEqual({label.split(' ／ ', 1)[0] for label in options}, eligible_names)
+                    self.assertIn(app.selectbox(key=key).value, eligible)
+
+                    self.toggle(app, True)
+                    options = app.selectbox(key=key).options
+                    self.assertEqual({label.split(' ／ ', 1)[0] for label in options}, set(names.values()))
+                    self.toggle(app, False)
+                    options = app.selectbox(key=key).options
+                    self.assertEqual({label.split(' ／ ', 1)[0] for label in options}, eligible_names)
+
+                    if 'NA' in eligible:
+                        app.selectbox(key=key).set_value('NA').run()
+                        self.ok(app)
+                        self.assertEqual(app.selectbox(key=key).value, 'NA')
+                        expected, unrelated = (
+                            ('完了task ID：DEMO_T01', '完了task ID：DEMO_T02')
+                            if key == 'tech_map_student'
+                            else ('Bronze（3級）：合格', 'Silver（2級）：合格')
+                        )
+                        self.assertTrue(any(item.value.endswith(expected) for item in app.markdown))
+                        self.assertFalse(any(item.value.endswith(unrelated) for item in app.markdown))
+            self.assertEqual(before, self.snapshot())
+
+    def test_numeric_ids_keep_leading_zero_and_separate_history(self):
+        (self.data/'tech_map_events.csv').unlink()
+        self.f.write('curriculum_progress.csv', [
+            dict(student_id=sid, course_id='DEMO_C01', task_id=task_id,
+                 is_done='true', is_skip='false', done_date='2026-01-01')
+            for sid, task_id in [('2', 'DEMO_T01'), ('002', 'DEMO_T02')]
+        ])
+        self.f.write('kentei_results.csv', [
+            dict(student_id=sid, grade=grade, result='合格', pass_date='2026-01-01')
+            for sid, grade in [('2', '3'), ('002', '2')]
+        ])
+        record_labels = {
+            'tech_map_student': ('完了task ID：DEMO_T01', '完了task ID：DEMO_T02'),
+            'certification_student': ('Bronze（3級）：合格', 'Silver（2級）：合格'),
+        }
+        for mixed in (False, True):
+            rows = [dict(self.active, student_id='2'), dict(self.retired, student_id='002')]
+            if mixed:
+                rows.append(dict(student_id='S101', display_name='追加在籍架空', is_active='true'))
+            self.f.write('students.csv', rows)
+            before = self.snapshot()
+            for section, key in MAPS:
+                with self.subTest(mixed=mixed, map=section):
+                    active_record, retired_record = record_labels[key]
+                    app = self.fixture.launch(section)
+                    self.assertFalse(app.checkbox(key='admin_include_inactive').value)
+                    self.assertEqual(len(app.selectbox(key=key).options), len(rows)-1)
+                    self.assertEqual(app.selectbox(key=key).value, '2')
+                    self.assertTrue(any(item.value.endswith(active_record) for item in app.markdown))
+                    self.assertFalse(any(item.value.endswith(retired_record) for item in app.markdown))
+
+                    self.toggle(app, True)
+                    self.assertEqual(len(app.selectbox(key=key).options), len(rows))
+                    app.selectbox(key=key).set_value('002').run()
+                    self.ok(app)
+                    self.assertEqual(app.selectbox(key=key).value, '002')
+                    self.assertTrue(any(item.value.endswith(retired_record) for item in app.markdown))
+                    self.assertFalse(any(item.value.endswith(active_record) for item in app.markdown))
+
+                    self.toggle(app, False)
+                    self.assertEqual(len(app.selectbox(key=key).options), len(rows)-1)
+                    self.assertEqual(app.selectbox(key=key).value, '2')
+                    self.assertTrue(any('候補から外れました' in item.value for item in app.info))
+                    self.assertTrue(any(item.value.endswith(active_record) for item in app.markdown))
+                    self.assertFalse(any(item.value.endswith(retired_record) for item in app.markdown))
+            self.assertEqual(before, self.snapshot())
+
     def test_current_active_selection_survives_toggle(self):
         self.f.write('students.csv',[self.active,self.retired,dict(student_id='C',display_name='在籍架空2',is_active='true')])
         for section,key in MAPS:
@@ -142,7 +246,10 @@ class MapCandidateUiTests(TestCase):
         self.assertEqual(before,self.snapshot())
 
     def test_all_retired_can_toggle_through_zero_candidates(self):
-        self.f.write('students.csv',[dict(self.active,is_active='false'),self.retired])
+        self.f.write('students.csv', [dict(self.active, student_id='101', is_active='false'),
+                                      dict(self.retired, student_id='202')])
+        self.f.write('kentei_results.csv', [])
+        (self.data/'tech_map_events.csv').unlink()
         for section,key in MAPS:
             with self.subTest(map=section):
                 a=self.fixture.launch(section)

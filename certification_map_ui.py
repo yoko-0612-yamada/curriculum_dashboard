@@ -8,10 +8,12 @@ import certification_map_output as output
 from tech_map_update import load_output, save_output
 
 
-def render(st,directory,status_display,*,excluded_student_ids=()):
+def render(st,directory,status_display,*,excluded_student_ids=(),student_candidate_mask=None):
     st.subheader('検定MAP')
     try:
-        sources=model.read_sources(directory);entries=model.options(sources,status_display,excluded_student_ids=excluded_student_ids)
+        sources = model.read_sources(directory, include_candidate_frame=student_candidate_mask is not None)
+        entries=model.options(sources,status_display,excluded_student_ids=excluded_student_ids,
+                              student_candidate_mask=student_candidate_mask)
         previous=st.session_state.get('certification_student')
         if previous not in entries:
             for key in ('certification_student','certification_draft','certification_flash','certification_pdf_failure'):

@@ -1,6 +1,7 @@
 """Read-only evidence with a separate global presentation-settings editor. No assessment."""
 from dataclasses import dataclass
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 import pandas as pd
 
@@ -34,28 +35,49 @@ class Source:
     state: str
     frame: pd.DataFrame | None = None
     error: str = ''
+    candidate_frame: pd.DataFrame | None = None
 
 
-def read_source(path, required):
+def read_source(path, required, *, include_candidate_frame=False):
     """Never create files. A missing source is not an empty successful read."""
     path=Path(path)
     try:
         if not path.exists(): return Source('missing')
+        # Both parses of the student master must see the same CSV rows.
+        content = path.read_bytes() if include_candidate_frame else None
+
+        def read_csv(encoding, **options):
+            csv_input = BytesIO(content) if content is not None else path
+            return pd.read_csv(csv_input, encoding=encoding, **options)
+
+        encoding = 'utf-8'
         try:
-            frame=pd.read_csv(path,dtype=str,keep_default_na=False)
+            frame = read_csv(encoding, dtype=str, keep_default_na=False)
         except UnicodeDecodeError:
-            frame=pd.read_csv(path,dtype=str,keep_default_na=False,encoding='cp932')
+            encoding = 'cp932'
+            frame = read_csv(encoding, dtype=str, keep_default_na=False)
         if not isinstance(frame.index,pd.RangeIndex):
             raise ValueError('CSV行の列数がヘッダーと一致しません')
         absent=set(required)-set(frame.columns)
         if absent: raise ValueError('必須列不足：'+', '.join(sorted(absent)))
-        return Source('empty' if frame.empty else 'ok',frame)
+        candidate_frame = None
+        if include_candidate_frame:
+            candidate_frame = read_csv(encoding)
+            if not candidate_frame.index.equals(frame.index):
+                raise ValueError('生徒候補の判定行と生徒マスタが一致しません')
+        return Source('empty' if frame.empty else 'ok', frame, candidate_frame=candidate_frame)
     except Exception as exc:
         return Source('error',error=f'{type(exc).__name__}: {exc}')
 
 
-def read_sources(directory):
-    return {name:read_source(Path(directory)/(name+'.csv'),cols) for name,cols in SPECS.items()}
+def read_sources(directory, *, include_candidate_frame=False):
+    return {
+        name: read_source(
+            Path(directory) / (name + '.csv'), cols,
+            include_candidate_frame=include_candidate_frame and name == 'students',
+        )
+        for name, cols in SPECS.items()
+    }
 
 
 def normalized(frame):
@@ -63,12 +85,20 @@ def normalized(frame):
     return out.apply(lambda col:col.str.strip())
 
 
-def student_options(sources, status_display, today, *, excluded_student_ids=()):
-    """Master and all readable evidence IDs, including retired/unknown students."""
+def student_options(sources, status_display, today, *,
+                    excluded_student_ids=(), student_candidate_mask=None):
+    """Collect master and evidence IDs, then apply any candidate exclusions."""
     entries={}
+    excluded=set(excluded_student_ids)
     master=sources['students']
     if master.frame is not None:
         students=normalized(master.frame)
+        if student_candidate_mask is not None:
+            candidate_frame = master.candidate_frame if master.candidate_frame is not None else students
+            included = student_candidate_mask(candidate_frame)
+            # Keep the text IDs while filtering with the management CSV interpretation.
+            eligible_ids = set(students.loc[included, 'student_id'])
+            excluded.update(set(students['student_id']) - eligible_ids)
         statuses=status_display(students,today)
         for idx,row in students.iterrows():
             sid=row['student_id']
@@ -84,7 +114,6 @@ def student_options(sources, status_display, today, *, excluded_student_ids=()):
             if sid and sid not in entries:
                 entries[sid]=dict(name=sid,state='マスタ未登録／履歴のみ／確認不能',warning='生徒マスタと対応を確認してください')
     # Filter last: history must not reintroduce a student excluded by the sidebar.
-    excluded=set(excluded_student_ids)
     return {sid:entry for sid,entry in entries.items() if sid not in excluded}
 
 
@@ -198,7 +227,8 @@ def group_technologies(facts, mapping=TECHNOLOGIES):
     return groups,[r for r in facts['courses'] if r['course_id'] not in assigned]
 
 
-def render(st,directory,status_display,resolve_history_ids,active_task_mask,*,excluded_student_ids=()):
+def render(st,directory,status_display,resolve_history_ids,active_task_mask,*,
+           excluded_student_ids=(),student_candidate_mask=None):
     st.subheader('TECH MAP確認')
     main=st.container()
     feedback=main.container()
@@ -209,7 +239,7 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask,*,ex
         st.subheader('詳細・管理')
         with st.expander('TECH MAP表示設定（全生徒共通）'):
             display_config=render_settings(st,Path(directory)/'tech_map_config'/'display.json',feedback=feedback)
-    sources=read_sources(directory)
+    sources = read_sources(directory, include_candidate_frame=student_candidate_mask is not None)
     with details:
         with st.expander('Scratch／Pythonの教育基準・mapping（未承認）'):
             st.caption('この欄は教育基準案の確認用です。自動判定・mapping承認は行いません。')
@@ -238,7 +268,9 @@ def render(st,directory,status_display,resolve_history_ids,active_task_mask,*,ex
         event_frame=events.load(Path(directory)/'tech_map_events.csv')
         option_sources=dict(sources,tech_map_events=Source('ok',event_frame))
     except (ValueError,OSError,UnicodeError): option_sources=sources
-    entries=student_options(option_sources,status_display,date.today(),excluded_student_ids=excluded_student_ids)
+    entries=student_options(option_sources,status_display,date.today(),
+                            excluded_student_ids=excluded_student_ids,
+                            student_candidate_mask=student_candidate_mask)
     with main:
         previous=st.session_state.get('tech_map_student')
         if previous not in entries:
