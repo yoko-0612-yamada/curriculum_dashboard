@@ -25,7 +25,7 @@ class CheckModeTests(unittest.TestCase):
         self.at.run();self.assertFalse(self.at.exception,[e.message for e in self.at.exception])
 
     def check(self):
-        self.at.radio(key='view_mode_group').set_value('たまに見る：確認・一覧').run()
+        self.at.button(key='app_nav_確認').click().run()
         self.assertFalse(self.at.exception,[e.message for e in self.at.exception])
 
     def summary(self):
@@ -44,24 +44,24 @@ class CheckModeTests(unittest.TestCase):
         self.assertFalse(any(b.label in ['✅ 完了して次へ','💾 保存（カリキュラム課題）','💾 保存（検定課題）'] for b in self.at.button))
         self.assertTrue(any('検定結果未登録' in w.value for w in self.at.warning))
         self.assertTrue(any('サブ課題確認未' in w.value for w in self.at.warning))
-        self.assertTrue(any('未完了タスク（昨日以前）' in w.value for w in self.at.subheader))
+        self.assertTrue(any('未完了タスク（昨日以前）' in w.value for w in self.at.error))
         self.assertTrue(any('タイピングの保存済み履歴' in w.label for w in self.at.expander))
         self.assertEqual(set(pd.read_csv(self.f.data/'sub_daily_check.csv').student_id),{'A','B'})
 
     def test_return_daily_modes_and_progress_save(self):
         self.run_view()
         self.at.selectbox(key='sidebar_student').set_value('A').run()
-        self.at.radio(key='daily_input_mode').set_value('進捗登録').run()
+        self.at.button(key='app_nav_進捗').click().run()
         self.check()
-        self.at.radio(key='view_mode_group').set_value('毎日使う：進捗登録').run()
+        self.at.button(key='app_nav_進捗').click().run()
         self.assertFalse(self.at.exception)
-        self.assertEqual(self.at.radio(key='daily_input_mode').value,'進捗登録')
+        self.assertEqual(self.at.button(key='app_nav_進捗').proto.type,'primary')
         self.assertEqual(self.at.selectbox(key='sidebar_student').value,'A')
         self.at.selectbox(key='curr_state_A_C1_C1T').set_value('完了').run()
         next(b for b in self.at.button if b.label=='💾 保存（カリキュラム課題）').click().run()
         self.assertFalse(self.at.exception)
         self.assertTrue(pd.read_csv(self.f.data/'curriculum_progress.csv').student_id.eq('A').any())
-        self.at.radio(key='daily_input_mode').set_value('出席登録').run()
+        self.at.button(key='app_nav_出席').click().run()
         self.at.checkbox(key=f'att_show_done_{self.day}').check().run()
         self.assertTrue(any(str(b.key).startswith('att_save_') for b in self.at.button))
 

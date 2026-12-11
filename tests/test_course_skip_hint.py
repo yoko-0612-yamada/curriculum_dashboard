@@ -40,18 +40,18 @@ class CourseSkipHintTests(RegressionCase):
             pd.testing.assert_frame_equal(self.ns['curr_prog'],before)
 
 class CourseSkipHintUiTests(unittest.TestCase):
-    def test_shared_displays_refresh_on_skip_and_cancel(self):
+    def test_attendance_card_and_individual_hint_refresh_on_skip_and_cancel(self):
         f=fixtures.HintStateRefreshTests();f.setUp();self.addCleanup(f.doCleanups)
         self.assertIn('C1課題',f.run_view()['A'])
         f.f.write('progress_log.csv',[dict(student_id='A',course_id='C1',curriculum='G',item='C1',status='skip',note='course_skip',date=f.day)])
         log=f.f.data/'progress_log.csv';before=(log.read_bytes(),log.stat().st_mtime_ns)
         hints=f.run_view()
         self.assertIn('C2課題',hints['A']);self.assertIn('C1課題',hints['B'])
-        candidates=[x.value.removeprefix('今日やる候補：') for x in f.at.caption if x.value.startswith('今日やる候補：')]
         cards=[x.value.split('今日やる予定：',1)[1] for x in f.at.success if '今日やる予定：' in x.value]
-        self.assertEqual(candidates,cards)
+        self.assertCountEqual(cards,hints.values())
+        self.assertFalse(any(x.value.startswith('今日やる候補：') for x in f.at.caption))
         f.at.selectbox(key='sidebar_student').set_value('A').run()
-        f.at.radio(key='daily_input_mode').set_value('進捗登録').run()
+        f.at.button(key='app_nav_進捗').click().run()
         self.assertFalse(f.at.exception)
         self.assertEqual(dict(f.at.session_state['today_task_hint_map']),{'A':hints['A']})
         self.assertTrue(any(x.value=='今日やる候補：'+hints['A'] for x in f.at.caption))

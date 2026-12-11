@@ -25,7 +25,10 @@ class PrepMemoSharingTests(unittest.TestCase):
             return original(*a,**kw)
         with patch.object(pd,'read_csv',read):self.at.run()
         self.assertEqual(len(reads),1)
-        self.assertTrue(any('元のメモ' in x.value for x in self.at.caption))
+        self.assertTrue(any(
+            x.value.startswith('- DEMO001｜') and '元のメモ' in x.value
+            for x in self.at.markdown
+        ))
         self.assertTrue(any('元のメモ' in x.value for x in self.at.info))
         for value in ['新しいメモ','更新したメモ']:
             self.at.text_input(key='prep_text_input').set_value(value)

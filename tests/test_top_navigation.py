@@ -1,5 +1,5 @@
 """Top shortcuts use the existing routes; all app writes stay in temporary data."""
-from datetime import date
+from datetime import date, timedelta
 import unittest
 import pandas as pd
 from streamlit.testing.v1 import AppTest
@@ -24,24 +24,162 @@ class TopNavigationTests(unittest.TestCase):
         self.at.button(key='app_nav_'+label).click().run()
         self.check()
         self.assertEqual(self.at.button(key='app_nav_'+label).proto.type, 'primary')
+        if label in ('出席', '進捗', '確認'):
+            self.assertFalse({'view_mode_group', 'daily_input_mode'} & {r.key for r in self.at.radio})
 
     def test_viewer_routes_sidebar_and_progress_draft(self):
         self.nav('進捗')
         self.assertEqual(self.at.radio(key='page_widget').value, '閲覧')
-        self.assertEqual(self.at.radio(key='daily_input_mode').value, '進捗登録')
+        self.assertEqual(self.at.radio(key='view_mode_trial').options, ['カリキュラム課題', '検定課題'])
         key = 'curr_state_DEMO001_DEMO_C01_DEMO_T01'
         self.at.selectbox(key=key).set_value('完了').run()
-        self.nav('出席'); self.nav('進捗')
+        self.nav('出席')
+        self.assertNotIn('view_mode_trial', {r.key for r in self.at.radio})
+        self.assertNotIn(key, {w.key for w in self.at.selectbox})
+        self.nav('進捗')
         self.assertEqual(self.at.selectbox(key=key).value, '完了')
         self.assertEqual(self.at.selectbox(key='sidebar_student').value, 'テスト生徒01（架空）')
+        next(b for b in self.at.button if b.label == '💾 保存（カリキュラム課題）').click().run()
+        self.check()
+        saved = pd.read_csv(self.f.data / 'curriculum_progress.csv', dtype=str)
+        self.assertEqual(saved.loc[saved.task_id == 'DEMO_T01', 'is_done'].str.lower().tolist(), ['true'])
+
+        self.at.radio(key='view_mode_trial').set_value('検定課題').run()
+        self.check()
+        self.assertIn('kentei_state_DEMO001_4_DEMO_K01', {w.key for w in self.at.selectbox})
         self.nav('確認')
-        self.assertEqual(self.at.radio(key='view_mode_group').value, 'たまに見る：確認・一覧')
-        self.assertFalse(any(r.key == 'daily_input_mode' for r in self.at.radio))
-        self.at.radio(key='view_mode_group').set_value('毎日使う：進捗登録').run()
+        self.assertNotIn('カリキュラム課題', self.at.radio(key='view_mode_trial').options)
+        self.at.radio(key='view_mode_trial').set_value('Scratch検定一覧').run()
+        self.check()
+        self.assertEqual(self.at.radio(key='view_mode_trial').value, 'Scratch検定一覧')
+        self.assertNotIn(key, {w.key for w in self.at.selectbox})
+        self.assertFalse(any(b.label.startswith('💾 保存（') for b in self.at.button))
+
+    def test_direct_screens_hide_common_details_and_keep_warnings_and_card_info(self):
+        today = date.today().isoformat()
+        self.f.write('students.csv', [
+            dict(student_id='DEMO001', display_name='テスト生徒01（架空）', is_active='true'),
+            dict(student_id='DEMO002', display_name='テスト生徒02（架空）', is_active='true'),
+        ])
+        self.f.write('monthly_schedule.csv', [
+            dict(date=today, student_id=sid, slot='1', session_type='授業')
+            for sid in ('DEMO001', 'DEMO002')
+        ])
+        self.f.write('seat_assignments.csv', [
+            dict(date=today, student_id='DEMO001', slot='1', seat_no='4'),
+        ])
+        self.f.write('kentei_exam_schedule.csv', [
+            dict(student_id='DEMO002', grade='4', exam_date=today, note='テスト検定明細'),
+        ])
+        for label in ('出席', '進捗', '確認'):
+            with self.subTest(screen=label):
+                self.nav(label)
+                headings = [w.value for w in self.at.subheader]
+                self.assertFalse(any('検定予定（直近）' in value for value in headings))
+                self.assertFalse(any('次に見る候補' in value for value in headings))
+                self.assertFalse(any('今日の座席' in value for value in headings))
+                self.assertFalse(any(today in value and 'の予定' in value for value in headings))
+                self.assertFalse(any('限 /' in w.value and '席：' in w.value for w in self.at.markdown))
+                self.assertFalse(any('今日の未完了：' in w.value for w in self.at.markdown))
+                self.assertFalse(any('テスト検定明細' in table.value.to_string() for table in self.at.dataframe))
+                warnings = [w.value for w in self.at.warning]
+                self.assertTrue(any('検定結果未登録' in value for value in warnings))
+                self.assertTrue(any('座席未登録' in value for value in warnings))
+                self.assertTrue(any('今日の未完了タスク' in value for value in warnings))
+                if label == '出席':
+                    self.assertTrue(any('今日の座席：1コマ：席4' in c.value for c in self.at.caption))
+                    self.assertTrue(any('今日やる予定' in w.value for w in self.at.success))
+                    self.assertFalse(self.at.button(key=f'att_save_{today}_DEMO001').disabled)
+                else:
+                    self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+
+    def test_direct_screens_keep_invalid_enrollment_warning(self):
+        self.f.write('students.csv', [
+            dict(student_id='DEMO001', display_name='テスト生徒01（架空）', is_active='true', join_date='invalid'),
+        ])
+        today = date.today().isoformat()
+        self.f.write('monthly_schedule.csv', [
+            dict(date=today, student_id='DEMO001', slot='1', session_type='授業'),
+        ])
+        for label in ('出席', '進捗', '確認'):
+            with self.subTest(screen=label):
+                self.nav(label)
+                self.assertTrue(any('在籍日付' in w.value for w in self.at.error))
+                self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+
+    def test_direct_attendance_preserves_mismatch_confirmation_and_saved_record_correction(self):
+        today = date.today().isoformat()
+        past = (date.today() - timedelta(days=1)).isoformat()
+        self.f.write('monthly_schedule.csv', [
+            dict(date=today, student_id='DEMO001', slot='1', session_type='授業'),
+        ])
+        self.f.write('attendance_log.csv', [
+            dict(date=past, student_id='DEMO001', kind='lesson', memo='過去分の記録'),
+        ])
+
+        self.nav('出席')
+        key = f'att_save_{today}_DEMO001'
+        self.at.selectbox(key=f'att_lesson_count_d410_{today}_DEMO001').set_value(2).run()
+        self.check()
+        self.assertTrue(any('回数不一致' in w.value for w in self.at.warning))
+        self.assertTrue(self.at.button(key=key).disabled)
+        self.at.checkbox(key=f'att_count_mismatch_confirm_d410_{today}_DEMO001_2').check().run()
+        self.at.button(key=key).click().run()
+        self.check()
+        path = self.f.data / 'attendance_log.csv'
+        saved = pd.read_csv(path, dtype=str)
+        self.assertEqual(saved.loc[saved.date == today, 'kind'].tolist(), ['lesson', 'lesson'])
+        self.assertEqual(saved.loc[saved.date == past, 'memo'].tolist(), ['過去分の記録'])
+        self.assertNotIn(key, {b.key for b in self.at.button})
+
+        self.at.checkbox(key=f'att_show_done_{today}').check().run()
+        self.at.selectbox(key=f'att_lesson_count_d410_{today}_DEMO001').set_value(1).run()
+        self.at.text_input(key=f'att_memo_{today}_DEMO001').set_value('訂正後').run()
+        self.at.checkbox(key=f'att_open_after_save_{today}').check().run()
+        self.at.button(key=key).click().run()
         self.check()
         self.assertEqual(self.at.button(key='app_nav_進捗').proto.type, 'primary')
-        self.at.radio(key='daily_input_mode').set_value('出席登録').run()
+        self.assertNotIn('daily_input_mode', {r.key for r in self.at.radio})
+        self.assertIn('curr_state_DEMO001_DEMO_C01_DEMO_T01', {w.key for w in self.at.selectbox})
+        saved = pd.read_csv(path, dtype=str)
+        self.assertEqual(saved.loc[saved.date == today, ['kind', 'memo']].values.tolist(), [['lesson', '訂正後']])
+        self.assertEqual(saved.loc[saved.date == past, 'memo'].tolist(), ['過去分の記録'])
+
+    def test_direct_attendance_can_restore_today_and_correct_a_past_plan(self):
+        today = date.today()
+        past = today - timedelta(days=1)
+        self.f.write('monthly_schedule.csv', [
+            dict(date=d.isoformat(), student_id='DEMO001', slot='1', session_type='授業')
+            for d in (today, past)
+        ])
+        self.f.write('schedule_overrides.csv', [
+            dict(date=today.isoformat(), student_id='DEMO001', slot='1', action='キャンセル'),
+        ])
+        self.f.write('attendance_log.csv', [
+            dict(date=today.isoformat(), student_id='DEMO001', kind='absence'),
+        ])
+        self.nav('出席')
+        self.assertTrue(any('今日の取消済み予定' in w.value for w in self.at.warning))
+        restore = next(b for b in self.at.button if str(b.key).startswith('today_cancel_restore_'))
+        restore.click().run()
+        self.check()
+        overrides = self.f.data / 'schedule_overrides.csv'
+        self.assertTrue(pd.read_csv(overrides).empty)
+        self.assertTrue(pd.read_csv(self.f.data / 'attendance_log.csv').empty)
+        self.assertIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+
+        self.at.checkbox(key=f'show_date_override_panel_{today}').check().run()
+        self.at.date_input(key='ov_target_date').set_value(past).run()
+        self.check()
+        cancel_key = f'ov_plan_cancel_{past}_DEMO001_1_0'
+        self.at.button(key=cancel_key).click().run()
+        self.check()
         self.assertEqual(self.at.button(key='app_nav_出席').proto.type, 'primary')
+        saved = pd.read_csv(overrides, dtype=str)
+        self.assertEqual(
+            saved[['date', 'student_id', 'slot', 'action']].values.tolist(),
+            [[past.isoformat(), 'DEMO001', '1', 'キャンセル']],
+        )
 
     def test_month_seats_staged_data_and_return_selection(self):
         self.f.write('student_schedule.csv', [
@@ -182,4 +320,3 @@ class TopNavigationTests(unittest.TestCase):
         self.assertTrue(all(b.proto.type == 'secondary' for b in self.at.button if str(b.key).startswith('app_nav_')))
         self.nav('出席')
         self.assertEqual(self.at.session_state['page_state'], '閲覧')
-        self.assertEqual(self.at.radio(key='daily_input_mode').value, '出席登録')

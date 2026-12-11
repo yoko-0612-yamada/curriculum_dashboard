@@ -25,8 +25,8 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.at.run()
         self.assertFalse(self.at.exception, [e.message for e in self.at.exception])
 
-    def mode(self, mode):
-        self.at.radio(key='daily_input_mode').set_value(mode)
+    def nav(self, destination):
+        self.at.button(key=f'app_nav_{destination}').click()
         self.run_view()
 
     def keys(self):
@@ -56,7 +56,7 @@ class SeparateInputScreensTests(unittest.TestCase):
         summary = next(m.value for m in self.at.markdown if '最終確認｜今日の入力状況' in m.value)
         self.assertTrue(any('検定結果未登録' in w.value for w in self.at.warning))
         self.assertTrue(pd.read_csv(self.f.data/'sub_daily_check.csv').status.eq('pending').any())
-        self.mode('進捗登録')
+        self.nav('進捗')
         self.assertEqual(summary, next(m.value for m in self.at.markdown if '最終確認｜今日の入力状況' in m.value))
         self.assertFalse([k for k in self.keys() if k.startswith(
             ('att_save_', 'att_kind_', 'att_memo_', 'att_lesson_count_', 'prep_done_'))])
@@ -70,9 +70,9 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.run_view()
         normal = 'curr_state_DEMO001_DEMO_C01_DEMO_T01'
         self.at.selectbox(key=normal).set_value('完了').run()
-        self.mode('出席登録')
+        self.nav('出席')
         self.assertNotIn(normal, self.keys())
-        self.mode('進捗登録')
+        self.nav('進捗')
         self.assertEqual(self.at.selectbox(key=normal).value, '完了')
         next(b for b in self.at.button if b.label == '💾 保存（カリキュラム課題）').click().run()
         self.assertFalse(self.at.exception)
@@ -80,9 +80,9 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.at.radio(key='view_mode_trial').set_value('検定課題').run()
         exam = 'kentei_state_DEMO001_4_DEMO_K01'
         self.at.selectbox(key=exam).set_value('完了').run()
-        self.mode('出席登録')
+        self.nav('出席')
         self.assertNotIn(exam, self.keys())
-        self.mode('進捗登録')
+        self.nav('進捗')
         self.assertEqual(self.at.radio(key='view_mode_trial').value, '検定課題')
         self.assertEqual(self.at.selectbox(key=exam).value, '完了')
         next(b for b in self.at.button if b.label == '💾 保存（検定課題）').click().run()
@@ -94,7 +94,7 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.at.checkbox(key=f'att_open_after_save_{self.day}').check().run()
         self.at.button(key=f'att_save_{self.day}_{self.sid}').click().run()
         self.assertFalse(self.at.exception)
-        self.assertEqual(self.at.radio(key='daily_input_mode').value, '進捗登録')
+        self.assertEqual(self.at.button(key='app_nav_進捗').proto.type, 'primary')
         self.assertTrue(any(k.startswith('curr_state_') for k in self.keys()))
         self.assertFalse(any(k.startswith('att_save_') for k in self.keys()))
         self.assertEqual(self.at.selectbox(key='sidebar_student').value, 'テスト生徒01（架空）')
@@ -105,7 +105,7 @@ class SeparateInputScreensTests(unittest.TestCase):
                           k.startswith('no_progress_done_') or '_no_progress_' in k])
         self.at.button(key=f'att_save_{self.day}_{self.sid}').click().run()
         self.assertFalse(self.at.exception)
-        self.mode('進捗登録')
+        self.nav('進捗')
         buttons = [b for b in self.at.button if '_no_progress_' in str(b.key)]
         self.assertTrue(buttons)
         buttons[0].click().run()

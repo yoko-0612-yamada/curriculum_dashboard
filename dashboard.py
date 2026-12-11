@@ -723,26 +723,20 @@ st.session_state.setdefault("override_done_lock", False)
 override_passed_lock = st.session_state["override_passed_lock"]
 override_done_lock = st.session_state["override_done_lock"]
 
-# 画面切替の2択だけを指で押しやすくする（他のフィルタには適用しない）。
+# サイドバーの画面切替を指で押しやすくする。
 st.markdown(
     """
     <style>
-    .st-key-page_widget [role="radiogroup"],
-    .st-key-view_mode_group [role="radiogroup"],
-    .st-key-daily_input_mode [role="radiogroup"] {
+    .st-key-page_widget [role="radiogroup"] {
         gap: 8px;
     }
-    .st-key-page_widget [role="radiogroup"] label,
-    .st-key-view_mode_group [role="radiogroup"] label,
-    .st-key-daily_input_mode [role="radiogroup"] label {
+    .st-key-page_widget [role="radiogroup"] label {
         min-height: 44px;
         box-sizing: border-box;
         padding: 4px 8px;
         margin: 0;
     }
-    .st-key-page_widget [role="radiogroup"] label p,
-    .st-key-view_mode_group [role="radiogroup"] label p,
-    .st-key-daily_input_mode [role="radiogroup"] label p {
+    .st-key-page_widget [role="radiogroup"] label p {
         font-size: 18px;
         line-height: 1.5;
     }
@@ -763,10 +757,8 @@ page = st.sidebar.radio(
 st.session_state.page_state = page
 admin_mode = (page == "管理（入力）")
 
-# 描画位置だけ先に確保し、既存の閲覧モード判定は閲覧画面内で行う。
 if not admin_mode:
     st.session_state.pop("direct_seat_view", None)
-    view_mode_container = st.sidebar.container()
 
 # =========================================================
 # Simple Login (optional)
@@ -8077,29 +8069,15 @@ if page == "閲覧":
     current_view_mode = str(st.session_state.get("view_mode_trial", "カリキュラム課題"))
     default_group = "毎日使う：進捗登録" if current_view_mode in daily_view_options else "たまに見る：確認・一覧"
 
-    view_group = view_mode_container.radio(
-        "閲覧モード",
-        ["毎日使う：進捗登録", "たまに見る：確認・一覧"],
-        index=0 if default_group == "毎日使う：進捗登録" else 1,
-        horizontal=False,
-        format_func=lambda value: "日常入力" if value == "毎日使う：進捗登録" else "確認・一覧",
-        key="view_mode_group",
-    )
-
+    view_group = st.session_state.get("view_mode_group", default_group)
+    st.session_state["view_mode_group"] = view_group
     is_daily_input = view_group == "毎日使う：進捗登録"
 
-    # 詳細カードを描画する前に入力モードを確定する。
-    if "pending_input_mode" in st.session_state:
-        st.session_state["daily_input_mode"] = st.session_state.pop("pending_input_mode")
-    if view_group == "毎日使う：進捗登録":
-        daily_input_mode = view_mode_container.radio(
-            "入力モード", ["出席登録", "進捗登録"], key="daily_input_mode",
-        )
-        view_mode_container.caption("切替前に出欠を保存してください。未保存の出欠入力は切替でリセットされます。")
-    else:
-        daily_input_mode = st.session_state.get("daily_input_mode", "出席登録")
-        # 非表示widgetの掃除で既存の入力モードを失わない。
-        st.session_state["daily_input_mode"] = daily_input_mode
+    # 上部ナビと、出席カードなどからの進捗への移動で入力モードを切り替える。
+    daily_input_mode = st.session_state.pop(
+        "pending_input_mode", st.session_state.get("daily_input_mode", "出席登録")
+    )
+    st.session_state["daily_input_mode"] = daily_input_mode
 
     is_attendance_input = is_daily_input and daily_input_mode == "出席登録"
     is_progress_input = is_daily_input and daily_input_mode == "進捗登録"
@@ -8117,7 +8095,16 @@ if page == "閲覧":
 
     render_app_navigation("出席" if is_attendance_input else "進捗" if is_progress_input else "確認")
 
-    st.caption(f"日常入力 ＞ {daily_input_mode}" if is_daily_input else "確認・一覧")
+    sidebar_view_mode = ""
+    if is_attendance_input:
+        st.caption("画面を切り替えると未保存の出欠入力はリセットされます。出欠を保存してから進捗を登録してください。")
+    else:
+        view_options = daily_view_options if is_progress_input else check_view_options
+        if st.session_state.get("view_mode_trial") not in view_options:
+            st.session_state["view_mode_trial"] = view_options[0]
+        sidebar_view_mode = st.radio(
+            "表示内容", view_options, horizontal=True, key="view_mode_trial",
+        )
 
     # Sidebar filters
     # =========================================================
@@ -8662,11 +8649,9 @@ if page == "閲覧":
     )
 
     # =========================================================
-    # Upcoming exams (top)
+    # 出席カードと課題候補に使う、本日受験する生徒と級
     # =========================================================
-    st.subheader("📌 検定予定（直近）")
     if kentei_exam.empty:
-        st.caption("検定予定はまだ登録されていません。（data/kentei_exam_schedule.csv を置くと表示されます）")
         today_exam_ids = set()
         today_exam_grade_map = {}
     else:
@@ -8697,48 +8682,21 @@ if page == "閲覧":
         # dedupe per student (earliest upcoming)
         exam_view = exam_view.drop_duplicates(subset=["student_id"], keep="first")
 
-                # --- 今日の検定（強調：背景うすピンク + 🔴印） ---
         today_str = dt.date.today().strftime("%Y-%m-%d")
-        exam_tbl = exam_view[["日付", "生徒", "exam_type", "grade", "note", "student_id"]].rename(
-            columns={"exam_type": "検定", "grade": "級", "note": "メモ"}
-        )
-
-        # d286:
-        # 今日が検定日の生徒IDと受験級を、座席表・次に見る候補でも使えるように保持する。
-        _today_exam_rows = exam_tbl[exam_tbl["日付"] == today_str].copy()
+        _today_exam_rows = exam_view[exam_view["日付"] == today_str]
         today_exam_ids = set(_today_exam_rows["student_id"].astype(str).str.strip())
         today_exam_grade_map = {
-            str(_r.get("student_id", "")).strip(): str(_r.get("級", "")).strip()
+            str(_r.get("student_id", "")).strip(): str(_r.get("grade", "")).strip()
             for _, _r in _today_exam_rows.iterrows()
             if str(_r.get("student_id", "")).strip()
         }
-
-        # 🔴印（名前そのものの色は変えない）
-        exam_tbl["生徒"] = exam_tbl.apply(
-            lambda r: ("🔴 " + str(r["生徒"]).strip()) if str(r["student_id"]) in today_exam_ids and str(r["日付"]) == today_str else str(r["生徒"]).strip(),
-            axis=1,
-        )
-
-        def _pink_today_row(row: pd.Series):
-            if str(row.get("日付", "")) == today_str:
-                return ["background-color: #fff0f5"] * len(row)  # うすピンク
-            return [""] * len(row)
-
-        show_tbl = exam_tbl.drop(columns=["student_id"])
-        st.dataframe(
-            show_tbl.style.apply(_pink_today_row, axis=1),
-            use_container_width=True,
-            hide_index=True,
-        )
 
     st.divider()
 
     # =========================================================
     # Today schedule (top)
     # =========================================================
-    weekday_map = ["月", "火", "水", "木", "金", "土", "日"]
     today = dt.date.today()
-    today_wd = weekday_map[today.weekday()]
     
     
     # ⚠ 検定結果未登録アラート
@@ -8972,7 +8930,6 @@ if page == "閲覧":
     for d in check_days:
         d_date = d.date()
         d_str = d_date.strftime("%Y-%m-%d")
-        d_wd = weekday_map[d_date.weekday()]
 
 
         # その日の予定
@@ -9451,96 +9408,6 @@ if page == "閲覧":
 
     if today_count > 0:
         st.warning(f"⚠️ 今日の未完了タスク：{today_count}件あります（最優先）")
-        st.markdown(f"### ⚠ 今日の未完了：**{today_count}件**")
-
-        today_show = today_df.copy()
-        if not today_show.empty:
-            # d259:
-            # 今日の未完了の要約表示も、出欠未登録・次に見る候補と同じく
-            # 「優先度 → コマが早い順 → 生徒名」で並べる。
-            # 以前は生徒名と状態だけにまとめていたため、コマ情報が落ちて順番が分かりにくかった。
-            _today_base_cols = [c for c in ["生徒", "状態", "コマ", "種別"] if c in today_df.columns]
-            today_show = today_df[_today_base_cols].copy()
-            if "コマ" not in today_show.columns:
-                today_show["コマ"] = ""
-
-            today_show["slot_num"] = pd.to_numeric(
-                today_show["コマ"].astype(str).str.strip(),
-                errors="coerce",
-            ).fillna(9999)
-
-            today_show = today_show.drop_duplicates().reset_index(drop=True)
-
-
-            summary_rows = []
-            for name, group in today_show.groupby("生徒", dropna=False):
-                states = list(dict.fromkeys(group["状態"].astype(str).tolist()))
-                min_slot_num = pd.to_numeric(group["slot_num"], errors="coerce").fillna(9999).min()
-
-
-                if "🚨 出欠未 / 進捗未" in states:
-                    merged_status = "🚨 出欠未 / 進捗未あり"
-                else:
-                    parts = []
-                    if "❗出欠" in states:
-                        parts.append("出欠未")
-                    if "❗進捗" in states:
-                        parts.append("進捗未")
-
-                    if parts:
-                        merged_status = "⚠ " + "・".join(parts)
-                    else:
-                        merged_status = ""
-
-                _type_values = []
-                if "種別" in group.columns:
-                    for _v in group["種別"].astype(str).tolist():
-                        _v = str(_v).strip()
-                        if _v and _v not in _type_values:
-                            _type_values.append(_v)
-                if "授業" in _type_values and "自習" in _type_values:
-                    _type_mark = "📘 授業 / 📝 自習"
-                elif "自習" in _type_values:
-                    _type_mark = "📝 自習"
-                elif "授業" in _type_values:
-                    _type_mark = "📘 授業"
-                elif _type_values:
-                    _type_mark = " / ".join(_type_values)
-                else:
-                    _type_mark = ""
-
-                summary_rows.append({
-                    "生徒": str(name).strip(),
-                    "種別": _type_mark,
-                    "状態": merged_status,
-                    "slot_num": min_slot_num,
-                })
-
-
-            today_show = pd.DataFrame(summary_rows)
-
-
-            priority_map = {
-                "🚨 出欠未 / 進捗未あり": 0,
-                "❗出欠・進捗": 0,
-                "❗出欠": 1,
-                "❗進捗": 2,
-            }
-
-
-            today_show["priority"] = today_show["状態"].map(priority_map).fillna(99)
-            today_show = today_show.sort_values(["priority", "slot_num", "生徒"], na_position="last").reset_index(drop=True)
-
-
-            for _, r in today_show.iterrows():
-                label = str(r.get("生徒", "")).strip()
-                type_mark = str(r.get("種別", "")).strip()
-                status = str(r.get("状態", "")).strip()
-                if type_mark:
-                    st.write(f"• {type_mark} / {label} / {status}")
-                else:
-                    st.write(f"• {label} / {status}")
-
     elif _today_unfinished_error:
         st.info("在籍日付エラーのため、今日の未完了タスクは表示していません。")
     else:
@@ -9772,13 +9639,6 @@ if page == "閲覧":
                         st.rerun()
 
     st.divider()
-
-    st.subheader(f"🗓 今日（{today.strftime('%Y-%m-%d')}・{today_wd}）の予定")
-    if is_daily_input:
-        st.caption("※ 記録後でも「取消」で元に戻せます")
-    #st.info("⚠ 授業が終わったら『進捗登録』または『進捗なしで完了』を必ず押してください")
-    if is_daily_input:
-        st.warning("授業が終わったら出欠を保存し、入力モードを進捗登録へ切り替えて課題を登録してください。進捗が無い場合だけ「進捗なしで完了」を使用してください。")
 
     # =====================================================
 # 🧹整理候補
@@ -10017,7 +9877,8 @@ if page == "閲覧":
     if today_view.empty:
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
-        st.info("今日の予定はありません。（月スケジュール / student_schedule.csv / schedule_overrides.csv を確認してね）")
+        if is_attendance_input and not today_display_error:
+            st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
     else:
         preparation_log_df = load_preparation_log().copy()
 
@@ -10205,9 +10066,7 @@ if page == "閲覧":
 
 
 
-        # d267:
-        # 「次に見る候補」は授業前準備にも使うため、今日の座席番号も一緒に出す。
-        # 座席登録済みなら席番号、未配置なら「未配置」と表示する。
+        # 出席カードに今日のコマごとの座席を表示する。
         def _seat_label_for_today_candidate(_sid: str, _slot: str) -> str:
             try:
                 _sid = str(_sid).strip()
@@ -10299,10 +10158,6 @@ if page == "閲覧":
         except Exception as _course_table_error:
             _today_active_courses = _course_table_error
 
-        if is_daily_input:
-            st.subheader("👀 次に見る候補")
-
-
         _sub_progress_flash = st.session_state.pop("sub_progress_flash", "")
         _sub_progress_flash_is_error = st.session_state.pop("sub_progress_flash_is_error", False)
         if _sub_progress_flash:
@@ -10311,74 +10166,27 @@ if page == "閲覧":
             else:
                 st.success(_sub_progress_flash)
 
-        # 候補一覧は全体を維持。進捗モードの詳細ヒントだけ選択生徒へ限定する。
+        # 出席カード用のヒントは全候補から作り、進捗画面では選択生徒の分だけを表示する。
         _hint_selected_student_id = ""
-        if daily_input_mode == "進捗登録" and selected_student != "（全員）":
+        if is_progress_input and selected_student != "（全員）":
             _hint_student = students[students["display_name"] == selected_student_raw].head(1)
             if not _hint_student.empty:
                 _hint_selected_student_id = str(_hint_student["student_id"].iloc[0]).strip()
-        today_display_candidates = filter_student_ids(next_candidates, today_display_ids)
-        if is_daily_input and today_display_candidates.empty and not today_display_error:
-            st.caption("今日の予定：0人（今日時点の在籍対象なし）")
-        if is_daily_input and next_candidates.empty:
-            st.caption("候補なし")
-        else:
-            # d284:
-            # 今日の予定にいる生徒を、自習・完了済みも含めて全員表示する。
-            if is_daily_input and not today_display_candidates.empty:
-                st.caption(f"今日の予定：{len(today_display_candidates)}人（自習・完了済みを含めて表示）")
 
+        if is_daily_input and not next_candidates.empty:
             # 同じ生徒が複数コマにいる場合も、サブ課題の状態・操作は1回だけ表示する。
             _sub_progress_button_rendered = set()
 
-            # d393: 出席登録カードでも同じ「今日やる予定」を見られるよう、
-            # 次に見る候補で算出した表示文を生徒IDごとに共有する。
-
-            _today_display_number = 0
-            for i, (_, r) in enumerate((next_candidates if is_daily_input else next_candidates.iloc[0:0]).iterrows(), start=1):
-                name = str(r.get("display_name", "")).strip()
+            for i, (_, r) in enumerate(next_candidates.iterrows(), start=1):
                 sid = str(r.get("student_id", "")).strip()
-                status = str(r.get("状態", "")).strip()
                 slot = str(r.get("slot", "")).strip()
 
-                if not name:
-                    name = sid
-
-                prep_df = _today_prep_df
-                memo_row = prep_df[prep_df["student_id"].astype(str).str.strip() == sid]
-
-
-                if not memo_row.empty:
-                    memo = str(memo_row.iloc[0]["memo"]).strip()
-                else:
-                    memo = ""    
-
-
-                seat_label = _seat_label_for_today_candidate(sid, slot)
-                _today_exam_grade = str(today_exam_grade_map.get(sid, "")).strip()
-                _today_exam_mark = "🎫 " if sid in today_exam_ids else ""
-                _next_session_type = str(r.get("session_type", r.get("種別", ""))).strip().lower()
-                if _next_session_type in ["self", "selfstudy", "自習"] or "自習" in _next_session_type:
-                    _next_type_mark = "📝 自習"
-                else:
-                    _next_type_mark = "📘 授業"
-                _show_today_candidate = sid in today_display_ids
-                if _show_today_candidate:
-                    _today_display_number += 1
-                    st.write(
-                        f"{_today_display_number}. {slot}限 / {_next_type_mark} / 席：{seat_label} / "
-                        f"{_today_exam_mark}{name} / {status}"
-                    )
-
-                # 1人限定は予定行の省略ではない。同じ生徒の全コマを従来どおり処理する。
-                if daily_input_mode == "進捗登録" and (not _hint_selected_student_id or sid != _hint_selected_student_id):
-                    if _show_today_candidate and memo:
-                        st.caption(f"📝 {memo}")
+                if is_progress_input and (not _hint_selected_student_id or sid != _hint_selected_student_id):
                     continue
+                _today_exam_grade = str(today_exam_grade_map.get(sid, "")).strip()
+                _show_progress_hint = is_progress_input and sid in today_display_ids
 
-                # d245:
-                # まずは「次に見る候補」に、今日やる候補を1行だけ表示して検証する。
-                # 正しさの確認を優先し、細かい優先順位や例外処理は今後の違和感メモで調整する。
+                # 出席カードと個別の進捗入力に使う課題の候補を算出する。
                 def _next_curriculum_task_hint(_sid: str, *, active_courses=None) -> str:
                     try:
                         _sid = str(_sid).strip()
@@ -10686,7 +10494,7 @@ if page == "閲覧":
                         _today_hint_text = task_hint
 
                 if _today_hint_text:
-                    if _show_today_candidate:
+                    if _show_progress_hint:
                         st.caption(f"今日やる候補：{_today_hint_text}")
 
                     # d394:
@@ -10756,7 +10564,7 @@ if page == "閲覧":
                     _today_sub_text = ""
                     if sub_task_hint:
                         _today_sub_text = str(sub_task_hint).strip()
-                        if _show_today_candidate:
+                        if _show_progress_hint:
                             st.caption(_today_sub_text)
                     elif (
                         sub_state.get("configured")
@@ -10768,7 +10576,7 @@ if page == "閲覧":
                             sub_state.get("sub_name", "")
                         ).strip()
                         _today_sub_text = f"サブ：{_finished_sub_name} / 本日の項目を完了（停止中）"
-                        if _show_today_candidate:
+                        if _show_progress_hint:
                             st.caption(_today_sub_text)
 
                     if _today_sub_text:
@@ -10783,7 +10591,7 @@ if page == "閲覧":
                     )
 
                     if (
-                        is_progress_input and _show_today_candidate and _show_sub_controls
+                        _show_progress_hint and _show_sub_controls
                         and sid not in _sub_progress_button_rendered
                     ):
                         _sub_progress_button_rendered.add(sid)
@@ -10914,8 +10722,12 @@ if page == "閲覧":
                                     st.session_state[_confirm_key] = False
                                     st.rerun()
 
-                if _show_today_candidate and memo:
-                    st.caption(f"📝 {memo}")
+                if _show_progress_hint:
+                    memo_row = _today_prep_df[_today_prep_df["student_id"].astype(str).str.strip() == sid]
+                    if not memo_row.empty:
+                        memo = str(memo_row.iloc[0]["memo"]).strip()
+                        if memo:
+                            st.caption(f"📝 {memo}")
 
 
             st.divider()
@@ -11179,199 +10991,6 @@ if page == "閲覧":
         
 
         # =====================================================
-        # 🪑 今日の座席ミニ一覧
-        # ※ seat_assignments.csv に保存済みの「今日の席」を直接表示する
-        # ※ today_view["席"] が空でも、保存済み座席を確認できるようにする
-        # =====================================================
-        seat_mini_rows = []
-
-        if not seat_assignments.empty:
-            seat_mini_src = seat_assignments.copy()
-
-            for c in ["date", "slot", "seat_no", "student_id", "note"]:
-                if c not in seat_mini_src.columns:
-                    seat_mini_src[c] = ""
-
-            seat_mini_src = seat_mini_src[
-                seat_mini_src["date"].astype(str).str.strip() == today.strftime("%Y-%m-%d")
-            ].copy()
-
-            if not seat_mini_src.empty:
-                seat_mini_src["slot_norm"] = seat_mini_src["slot"].astype(str).str.strip().map(normalize_slot)
-                seat_mini_src["seat_no"] = seat_mini_src["seat_no"].astype(str).str.strip()
-                seat_mini_src["student_id"] = seat_mini_src["student_id"].astype(str).str.strip()
-                seat_mini_src["note"] = seat_mini_src["note"].astype(str).str.strip()
-
-                # 生徒名マップ
-                if not students.empty and "student_id" in students.columns and "display_name" in students.columns:
-                    _seat_name_map = dict(
-                        zip(
-                            students["student_id"].astype(str).str.strip(),
-                            students["display_name"].astype(str).str.strip(),
-                        )
-                    )
-                
-                else:
-                    _seat_name_map = {}
-
-                # d285:
-                # 今日の予定側から「状態」と「授業 / 自習」を取得する。
-                # 座席表では、名前の前に 📘（授業）/ 📝（自習）を付けて見分けやすくする。
-                _today_status_map = {}
-                _today_type_map = {}
-                if "student_id" in today_view.columns and "slot" in today_view.columns:
-                    _tmp_tv = today_view.copy()
-                    _tmp_tv["student_id"] = _tmp_tv["student_id"].astype(str).str.strip()
-                    _tmp_tv["slot_norm"] = _tmp_tv["slot"].astype(str).str.strip().map(normalize_slot)
-                    for _, _r in _tmp_tv.iterrows():
-                        _key = (str(_r.get("student_id", "")).strip(), str(_r.get("slot_norm", "")).strip())
-                        _today_status_map[_key] = str(_r.get("状態", "")).strip()
-
-                        _session_type = str(_r.get("session_type", "")).strip()
-                        if not _session_type:
-                            _session_type = str(_r.get("種別", "")).strip()
-                        _today_type_map[_key] = "自習" if "自習" in _session_type else "授業"
-
-                for _, _r in seat_mini_src.iterrows():
-                    _sid = str(_r.get("student_id", "")).strip()
-                    _slot = str(_r.get("slot_norm", "")).strip()
-                    _seat_no = str(_r.get("seat_no", "")).strip()
-                    if not _sid or not _seat_no:
-                        continue
-
-                    _seat_session_type = _today_type_map.get((_sid, _slot), "")
-                    _seat_type_label = (
-                        "📝 自習" if _seat_session_type == "自習"
-                        else "📘 授業" if _seat_session_type == "授業"
-                        else ""
-                    )
-                    _seat_exam_grade = str(today_exam_grade_map.get(_sid, "")).strip()
-                    _seat_exam_label = (
-                        f"🎫 {_seat_exam_grade}級"
-                        if _sid in today_exam_ids and _seat_exam_grade
-                        else "🎫 検定"
-                        if _sid in today_exam_ids
-                        else ""
-                    )
-
-                    seat_mini_rows.append({
-                        "コマ": _slot,
-                        "席": f"席{_seat_no}",
-                        "生徒": _seat_name_map.get(_sid, _sid),
-                        "種別": _seat_type_label,
-                        "検定": _seat_exam_label,
-                        "_session_type": _seat_session_type,
-                        "_exam_grade": _seat_exam_grade if _sid in today_exam_ids else "",
-                        "状態": _today_status_map.get((_sid, _slot), ""),
-                        "メモ": str(_r.get("note", "")).strip(),
-                        "_slot_num": pd.to_numeric(_slot, errors="coerce"),
-                        "_seat_num": pd.to_numeric(_seat_no, errors="coerce"),
-                    })
-
-        if seat_mini_rows:
-            seat_mini = pd.DataFrame(seat_mini_rows)
-            seat_mini = seat_mini.sort_values(by=["_slot_num", "_seat_num", "生徒"], na_position="last")
-
-            st.subheader("🪑 今日の座席")
-            st.caption("横＝席、縦＝コマです。🎫＝検定 / 📘＝授業 / 📝＝自習")
-
-            # d223:
-            # 席ごとの縦カードではなく、コマ×席の表にする。
-            # これで「このコマは席1と席4が空いている」などを見やすくする。
-            try:
-                _seat_slot_label_map = build_slot_label_map(timeslots)
-            except Exception:
-                _seat_slot_label_map = {}
-
-            def _seat_table_slot_label(slot_value: str) -> str:
-                slot_value = normalize_slot(slot_value)
-                try:
-                    # format_slot_label が使える環境では時間も含める
-                    return format_slot_label(slot_value, _seat_slot_label_map)
-                except Exception:
-                    return f"{slot_value}コマ"
-
-            seat_table_rows = []
-
-            # 基本は1〜7コマを表示する。
-            # 保存済み座席に想定外のコマがあれば、それも落とさず追加する。
-            base_slots = ["1", "2", "3", "4", "5", "6", "7"]
-            existing_slots = []
-            if "コマ" in seat_mini.columns:
-                existing_slots = [
-                    normalize_slot(x)
-                    for x in seat_mini["コマ"].astype(str).str.strip().tolist()
-                    if normalize_slot(x)
-                ]
-            slot_options_for_table = []
-            for _s in base_slots + existing_slots:
-                _s = normalize_slot(_s)
-                if _s and _s not in slot_options_for_table:
-                    slot_options_for_table.append(_s)
-
-            for _slot in slot_options_for_table:
-                row = {"コマ": _seat_table_slot_label(_slot)}
-                for _seat_no in ["1", "2", "3", "4", "5"]:
-                    _seat_label = f"席{_seat_no}"
-                    _cell_df = seat_mini[
-                        (seat_mini["コマ"].astype(str).str.strip().map(normalize_slot) == _slot)
-                        & (seat_mini["席"].astype(str).str.strip() == _seat_label)
-                    ].copy()
-
-                    if _cell_df.empty:
-                        row[_seat_label] = "空席"
-                    else:
-                        names = []
-                        for _, _sr in _cell_df.sort_values(by=["生徒"], na_position="last").iterrows():
-                            _name = str(_sr.get("生徒", "")).strip()
-                            _session_type = str(_sr.get("_session_type", "")).strip()
-                            _exam_grade = str(_sr.get("_exam_grade", "")).strip()
-
-                            _marks = []
-                            if _exam_grade:
-                                _marks.append("🎫")
-                            if _session_type == "自習":
-                                _marks.append("📝")
-                            elif _session_type == "授業":
-                                _marks.append("📘")
-
-                            if _marks and _name:
-                                _name = f"{' '.join(_marks)} {_name}"
-
-                            _note = str(_sr.get("メモ", "")).strip()
-                            if _note:
-                                _name = f"{_name}\n({_note})"
-                            if _name:
-                                names.append(_name)
-                        row[_seat_label] = "\n".join(names) if names else "空席"
-
-                seat_table_rows.append(row)
-
-            seat_table_df = pd.DataFrame(seat_table_rows)
-
-            if not seat_table_df.empty:
-                def _style_today_seat_table(val):
-                    v = str(val).strip()
-                    if v == "空席":
-                        return "color: #999999; background-color: #f7f7f7;"
-                    return "font-weight: 700;"
-
-                st.dataframe(
-                    seat_table_df.style.map(_style_today_seat_table, subset=["席1", "席2", "席3", "席4", "席5"]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-            with st.expander("一覧表で確認", expanded=False):
-                show_mini_cols = ["コマ", "席", "生徒", "種別", "検定", "状態", "メモ"]
-                show_mini_cols = [c for c in show_mini_cols if c in seat_mini.columns]
-                st.dataframe(
-                    seat_mini[show_mini_cols],
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-        # =====================================================
         # ⚠ 今日の予定にいるが、座席未登録の生徒を警告
         # =====================================================
         seat_assigned_keys = set()
@@ -11496,36 +11115,36 @@ if page == "閲覧":
 
         today_view = today_view.sort_values(by=["slot_num", "join_date", "生徒"], na_position="last")
 
-        if len(today_view) == 0:
-            st.info("今日の予定はありません。（weekday/slot / overrides を確認してね）")
-
-
         # =====================================================
         # ✅ 出席ログ（授業/自習）: 予定ではなく実績を記録
         #    → 作業完了管理寄り（未確認を先に表示）
         # =====================================================
-        with st.expander("✅ 出席記録（授業/自習）" if is_daily_input else "✅ 今日の出席状況", expanded=True):
+        attendance_section = (
+            st.expander("✅ 出席記録（授業/自習）", expanded=True)
+            if is_attendance_input else st.container()
+        )
+        with attendance_section:
             if is_attendance_input:
                 st.caption("授業・自習・欠席を選び、「出欠を保存／更新」で保存します。確認済みの記録も同じ方法で上書きできます。")
+                st.caption("進捗が無い場合は、上部の「進捗」から「進捗なしで完了」を選べます。")
 
             _prep_flash = st.session_state.pop("preparation_flash", "")
             if _prep_flash:
                 st.success(_prep_flash)
 
-            _prep_status_df = load_preparation_log().copy()
             _prep_total = len(today_view)
             _prep_done_count = int(
                 (today_view["準備"].astype(str) == "✅ 準備済").sum()
             )
             _prep_pending_count = max(0, _prep_total - _prep_done_count)
 
-            st.markdown("### 🧰 今日の準備チェック")
-            if _prep_pending_count == 0:
+            if is_attendance_input:
+                _prep_status_df = load_preparation_log().copy()
+                st.markdown("### 🧰 今日の準備チェック")
+            if _prep_pending_count:
+                st.warning(f"未準備 {_prep_pending_count}人／準備済み {_prep_done_count}人")
+            elif is_attendance_input:
                 st.success(f"全員の準備が完了しています（{_prep_done_count}/{_prep_total}）")
-            else:
-                st.warning(
-                    f"未準備 {_prep_pending_count}人／準備済み {_prep_done_count}人"
-                )
 
             att_df = load_attendance_log()
 
@@ -11565,7 +11184,8 @@ if page == "閲覧":
 
 
             if not ids_in_today:
-                st.info("今日の予定の生徒が見つからないため、出席記録は表示できません。")
+                if is_attendance_input:
+                    st.info("今日の予定の生徒が見つからないため、出席記録は表示できません。")
             else:
                 # id -> name
                 name_map = {}
@@ -11694,18 +11314,7 @@ if page == "閲覧":
                 
                 
                 if pending_ids:
-                    st.markdown("### 🚨 最優先：出欠未登録")
-                    st.error(f"{len(pending_ids)} 件あります")
-
-                    for sid in pending_ids:
-                        nm = name_map.get(sid, "")
-                        label = f"{sid}｜{nm}" if nm else sid
-
-
-                        st.write(f"・{label}")
-
-
-                    st.caption("※ 下の『出席記録』で記録してください")
+                    st.error(f"🚨 出欠未登録：{len(pending_ids)}件あります")
 
                 # 授業実績のある生徒だけ進捗を要求する（自習のみは不要）。
                 missing_progress_ids = [
@@ -11753,14 +11362,11 @@ if page == "閲覧":
                     st.markdown("### ⚠ 最優先：進捗未登録")
                     st.warning(f"{len(missing_progress_ids)} 件あります")
 
-                    for sid in missing_progress_ids:
-                        nm = name_map.get(sid, "")
-                        label = f"{sid}｜{nm}" if nm else sid
-
-                        if not is_daily_input:
-                            st.write(f"・{label}")
-                        if is_daily_input and st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}"):
-                            if nm:
+                    if is_daily_input:
+                        for sid in missing_progress_ids:
+                            nm = name_map.get(sid, "")
+                            label = f"{sid}｜{nm}" if nm else sid
+                            if st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}") and nm:
                                 st.session_state["pending_sidebar_student"] = nm
                                 st.session_state["pending_input_mode"] = "進捗登録"
                                 st.rerun()
@@ -11904,7 +11510,7 @@ if page == "閲覧":
                                         st.info(f"📝 次の準備：{memo}")
 
                                     # d393: 「準備完了」のすぐ横で今日やる予定を確認できるようにする。
-                                    # 「次に見る候補」と同じ算出結果を使うため、二重管理にならない。
+                                    # 出席カードと個別の進捗画面で算出結果を共有する。
                                     _today_hint_for_att = str(
                                         st.session_state.get("today_task_hint_map", {}).get(sid_str, "")
                                     ).strip()
@@ -12236,7 +11842,7 @@ if page == "閲覧":
                 # d299:
                 # 確認済みの簡易一覧も、必要時だけ描画する。
                 # expanderは閉じていても中の処理が走るため、チェックでガードする。
-                show_done_summary = st.checkbox(
+                show_done_summary = is_attendance_input and st.checkbox(
                     "確認済みの簡易一覧を表示",
                     value=False,
                     key=f"att_show_done_summary_{today}",
@@ -13182,36 +12788,6 @@ if page == "閲覧":
         scratch_best["item"] = "検定" + scratch_best["grade"].astype(str).str.strip() + "級"
 
 
-
-    # =========================================================
-    # 表示切替（整理版）
-    # ---------------------------------------------------------
-    # d225:
-    # 毎日使う「進捗登録」と、たまに見る「確認・一覧」を分ける。
-    # 機能本体はそのままに、迷いにくい導線へ整理する。
-    # =========================================================
-    sidebar_view_mode = ""
-    if is_attendance_input:
-        # 保持した選択値で進捗入力を描画しない。次回進捗画面で再利用する。
-        pass
-    else:
-        if view_group == "毎日使う：進捗登録":
-            view_options = daily_view_options
-            st.caption("出席後に進捗を登録する時に使う画面です。")
-        else:
-            view_options = check_view_options
-            st.caption("状況確認・一覧・分析寄りの画面です。必要な時だけ開きます。")
-
-        # グループを切り替えた時に、前回の選択が候補外なら先頭へ戻す
-        if str(st.session_state.get("view_mode_trial", "")) not in view_options:
-            st.session_state["view_mode_trial"] = view_options[0]
-
-        sidebar_view_mode = st.radio(
-            "表示内容",
-            view_options,
-            horizontal=True,
-            key="view_mode_trial",
-        )
 
     is_log_view = sidebar_view_mode in check_view_options
 
@@ -14688,11 +14264,11 @@ if page == "閲覧":
                 )
 
             # d250:
-            # このチェックがONなら、次に見る候補・出欠後の動線で検定課題を優先する。
+            # 課題の候補と、出欠保存後の画面遷移で検定課題を優先する。
             st.caption("練習中チェックは変更時に保存されます。検定進捗は「保存（検定課題）」を押して確定します。")
             _training_before = is_kentei_training_active(student_id, training_df=_training_for_view)
             _training_now = st.checkbox(
-                "この子は検定練習中（次に見る候補で検定課題を優先）",
+                "この生徒は検定練習中（今日やる課題で検定を優先）",
                 value=_training_before,
                 disabled=not (kentei_new_allowed or _training_before),
                 key=f"kentei_training_flag_{student_id}",
@@ -15244,7 +14820,7 @@ if page == "閲覧":
                             else:
                                     # d251:
                                 # 検定合格登録した級が、検定練習中フラグの対象級なら自動OFF。
-                                # これにより、合格後も「次に見る候補」で検定課題が出続ける事故を防ぐ。
+                                # 合格後も課題の候補で検定課題を優先し続けることを防ぐ。
                                 try:
                                     _passed_grade = str(grade_for_pass).strip()
                                     _saved_training_grade = get_kentei_training_grade(student_for_pass)
@@ -20109,7 +19685,7 @@ elif page == "管理（入力）":
             # ---------------------------------
             st.markdown("### 3．生徒に設定")
             st.caption(
-                "「サブ課題進行中」がONの生徒だけ、「次に見る候補」にサブ課題が表示されます。"
+                "「サブ課題進行中」がONの場合、今日の出席カードや選択した生徒の進捗画面にサブ課題が表示されます。"
             )
 
             sub_students = admin_students_for_pick.copy()

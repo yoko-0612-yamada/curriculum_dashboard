@@ -64,9 +64,9 @@ class RequirementUiTests(unittest.TestCase):
     def test_all_views_and_past_rules_match(self):
         f,at,protected,past,today=self.launch();expected={'L','M1','M2','MA','FALSE'}
         self.assert_consistent(at,expected,past,today)
-        at.radio(key='daily_input_mode').set_value('進捗登録')
+        at.button(key='app_nav_進捗').click()
         self.assert_consistent(at,expected,past,today)
-        at.radio(key='view_mode_group').set_value('たまに見る：確認・一覧')
+        at.button(key='app_nav_確認').click()
         self.assert_consistent(at,expected,past,today)
         for p,state in protected.items():self.assertEqual((p.read_bytes(),p.stat().st_mtime_ns),state)
 

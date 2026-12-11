@@ -26,7 +26,8 @@ class TodayEnrollmentUiTests(unittest.TestCase):
         at.session_state['auth_ok']=True
         at.run()
         self.assertFalse(at.exception,[e.message for e in at.exception])
-        visible=[m.value for m in at.markdown if '限 /' in str(m.value) and '席：' in str(m.value)]
+        self.assertFalse(any('限 /' in m.value and '席：' in m.value for m in at.markdown))
+        visible=[m.value for m in at.markdown if m.value.startswith('**🟡 未確認｜') and '｜👤 ' in m.value]
         self.assertEqual({name:((f.data/name).read_bytes(),(f.data/name).stat().st_mtime_ns) for name in files},snapshot)
         keys={w.key for w in at.selectbox}
         expected = {1,2,4} if mode=='mixed_flags' else ({1,2,4,5} if mode=='normal' else set())
@@ -45,7 +46,7 @@ class TodayEnrollmentUiTests(unittest.TestCase):
     def test_zero_display_and_attendance_candidates(self):
         at,visible=self.launch_fixture('zero')
         self.assertEqual(visible,[])
-        self.assertTrue(any('今日の予定：0人' in str(c.value) for c in at.caption))
+        self.assertTrue(any('未確認の出席記録はありません' in c.value for c in at.success))
 
     def test_invalid_date_errors_block_new_attendance(self):
         at,visible=self.launch_fixture('invalid')
