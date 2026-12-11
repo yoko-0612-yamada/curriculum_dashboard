@@ -14,15 +14,33 @@ def render(st,directory,status_display,*,excluded_student_ids=(),student_candida
         sources = model.read_sources(directory, include_candidate_frame=student_candidate_mask is not None)
         entries=model.options(sources,status_display,excluded_student_ids=excluded_student_ids,
                               student_candidate_mask=student_candidate_mask)
-        previous=st.session_state.get('certification_student')
-        if previous not in entries:
+        requested = st.session_state.get('certification_requested_student')
+        requested_unavailable = requested is not None and requested not in entries
+        previous = st.session_state.get('certification_student')
+        if requested_unavailable or previous not in entries:
             for key in ('certification_student','certification_draft','certification_flash','certification_pdf_failure'):
                 st.session_state.pop(key,None)
-            if previous:st.info('選択していた生徒が候補から外れました。対象を選び直してください。')
+            if not requested_unavailable and previous:
+                st.info('選択していた生徒が候補から外れました。対象を選び直してください。')
+        if requested_unavailable:
+            st.warning(f'引き継いだ生徒（ID {requested}）は現在の候補条件で選択できません。サイドバーの設定を確認するか、生徒を選び直してください。')
         if not entries:st.info('現在の条件に合う生徒がいません。サイドバーの生徒候補設定と生徒マスタを確認してください。');return
         ids=sorted(entries,key=lambda sid:(entries[sid]['state']!='在籍',entries[sid]['name'],sid))
-        if st.session_state.get('certification_student') not in ids:st.session_state['certification_student']=ids[0]
-        sid=st.selectbox('検定MAPの生徒',ids,format_func=lambda sid:entries[sid]['name']+' ／ '+entries[sid]['state']+'（'+sid+'）',key='certification_student')
+        if requested is not None and not requested_unavailable:
+            st.session_state['certification_student'] = requested
+        elif not requested_unavailable and st.session_state.get('certification_student') not in ids:
+            st.session_state['certification_student'] = ids[0]
+
+        def clear_requested_student():
+            st.session_state.pop('certification_requested_student', None)
+
+        sid = st.selectbox(
+            '検定MAPの生徒', ids, index=None if requested_unavailable else 0,
+            format_func=lambda sid: entries[sid]['name']+' ／ '+entries[sid]['state']+'（'+sid+'）',
+            key='certification_student', on_change=clear_requested_student,
+        )
+        if sid is None:
+            return
         current=model.review(directory,sid,status_display,sources=sources)
         if current['errors']:
             for message in current['errors']:st.error(message)

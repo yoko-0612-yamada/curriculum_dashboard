@@ -17,6 +17,7 @@ CATALOG = (
     dict(certification_id='pken_3', name='3級', grade='3', source='additional', description='P検の合格記録', order=6, category='P検', icon='html_css', color='#287D78'),
     dict(certification_id='pken_2', name='2級', grade='2', source='additional', description='P検の合格記録', order=7, category='P検', icon='html_css', color='#287D78'),
 )
+SCRATCH_PASS_RESULTS = ('', '合格', 'pass', 'passed')
 
 
 def catalog():
@@ -71,6 +72,37 @@ def exam_day(value):
     return None
 
 
+def _scratch_history(frame, sid):
+    if frame is None:
+        return []
+    rows = frame.fillna('').astype(str).to_dict('records')
+    return [{k: v.strip() for k, v in row.items()} for row in rows if row['student_id'].strip() == sid]
+
+
+def _scratch_item(history, grade):
+    records = [
+        row for row in history
+        if row['grade'] == grade and row.get('result', '').lower() in SCRATCH_PASS_RESULTS
+    ]
+    days = [exam_day(row.get('pass_date', '')) for row in records]
+    known = [day for day in days if day]
+    return records, min(known, default=''), None in days
+
+
+def scratch_map_days(results, sid):
+    """The visible Scratch achievements, keyed by grade with their published exam dates."""
+    history = _scratch_history(results, sid)
+    entries = {}
+    for definition in catalog():
+        if definition['source'] != 'scratch':
+            continue
+        grade = definition['grade']
+        records, day, _ = _scratch_item(history, grade)
+        if records:
+            entries[grade] = day
+    return entries
+
+
 def review(directory,sid,status_display,*,sources=None):
     sources=read_sources(directory) if sources is None else sources
     students,scratch,additional=sources
@@ -81,27 +113,22 @@ def review(directory,sid,status_display,*,sources=None):
     elif students.frame.student_id.astype(str).str.strip().eq(sid).sum()!=1 or not who or not who['name'].strip() or who['warning'] or not students.frame.loc[students.frame.student_id.astype(str).str.strip().eq(sid),'display_name'].astype(str).str.strip().ne('').all():
         errors.append('生徒を一意に確認できません。生徒マスタを確認してください。')
     if scratch.frame is None:errors.append('Scratch検定結果を読み込めません。記録なしとして扱わず、出力を停止します。')
-    history=[]
-    if scratch.frame is not None:
-        history=scratch.frame.fillna('').astype(str).to_dict('records')
-        history=[{k:v.strip() for k,v in r.items()} for r in history if r['student_id'].strip()==sid]
+    history = _scratch_history(scratch.frame, sid)
     heads=resolve(additional)
     own=[r for r in additional.to_dict('records') if r['student_id']==sid]
     items=[];known_grades={r['grade'] for r in catalog() if r['source']=='scratch'}
     for row in history:
         if row['grade'] not in known_grades:
             warnings.append('対応が未設定のScratch級があります。元の検定結果を確認してください。')
-        if row.get('result','').lower() not in ('','合格','pass','passed','不合格','fail','failed','後で登録'):
+        if row.get('result','').lower() not in (*SCRATCH_PASS_RESULTS,'不合格','fail','failed','後で登録'):
             errors.append('合否を判別できないScratch記録があります。元の検定結果を確認してください。')
     for definition in catalog():
         item=dict(definition,passed=False,exam_date='',records=[])
         if definition['source']=='scratch':
-            records=[r for r in history if r['grade']==definition['grade'] and r.get('result','').lower() in ('','合格','pass','passed')]
+            records, day, unknown = _scratch_item(history, definition['grade'])
             # A valid legacy identity/grade row is an explicit pass under the existing contract.
-            days=[exam_day(r['pass_date']) for r in records]
-            if None in days:warnings.append(definition['name']+'：受験日を確認できない合格記録があります。日付は補完しません。')
-            known=sorted(d for d in days if d)
-            item.update(passed=bool(records),exam_date=known[0] if known else '',records=records)
+            if unknown:warnings.append(definition['name']+'：受験日を確認できない合格記録があります。日付は補完しません。')
+            item.update(passed=bool(records),exam_date=day,records=records)
         else:
             records=[r for r in heads.values() if r['student_id']==sid and r['certification_id']==definition['certification_id'] and r['action']!='cancellation']
             known=sorted(r['exam_date'] for r in records if r['exam_date'])

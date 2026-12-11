@@ -6,6 +6,27 @@ from .support import RegressionCase
 
 
 class StudentStatusIdTests(RegressionCase):
+    def test_csv_reader_preserves_selected_ids_without_changing_flags(self):
+        for encoding in ("utf-8", "cp932"):
+            with self.subTest(encoding=encoding):
+                path = self.data / "synthetic_ids.csv"
+                path.write_text(
+                    "student_id,course_id,is_active,display_name\n"
+                    "002,01,1,架空A\n"
+                    "2,1,,架空B\n",
+                    encoding=encoding,
+                )
+                inferred = self.call("safe_read_csv", path)
+                exact = self.call(
+                    "safe_read_csv", path, text_columns=("student_id", "course_id"),
+                )
+                self.assertEqual(exact["student_id"].tolist(), ["002", "2"])
+                self.assertEqual(exact["course_id"].tolist(), ["01", "1"])
+                pd.testing.assert_frame_equal(
+                    exact[["is_active", "display_name"]],
+                    inferred[["is_active", "display_name"]],
+                )
+
     def test_labels_boundaries_and_conflicts(self):
         rows = pd.DataFrame([
             dict(student_id='F',join_date='2026-01-01',leave_date='2026-10-31',is_active='false'),
@@ -60,6 +81,27 @@ class StudentStatusIdTests(RegressionCase):
 
 
 class StudentStatusUiTests(unittest.TestCase):
+    def test_numeric_master_and_daily_plan_keep_exact_student(self):
+        from .test_progress_ui import ProgressUiTests
+        fixture = ProgressUiTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        today = dt.date.today().isoformat()
+        fixture.write("students.csv", [
+            dict(student_id="002", display_name="架空A", is_active="true"),
+            dict(student_id="2", display_name="架空B", is_active="true"),
+        ])
+        fixture.write("monthly_schedule.csv", [
+            dict(date=today, student_id="002", slot="1", session_type="授業"),
+        ])
+        at = AppTest.from_file(str(fixture.app), default_timeout=40)
+        at.session_state["auth_ok"] = True
+        at.run()
+        self.assertFalse(at.exception, [error.message for error in at.exception])
+        keys = {button.key for button in at.button}
+        self.assertIn(f"att_save_{today}_002", keys)
+        self.assertNotIn(f"att_save_{today}_2", keys)
+
     def test_admin_status_does_not_write_students_seats_or_ids(self):
         from .test_progress_ui import ProgressUiTests
         f=ProgressUiTests();f.setUp();self.addCleanup(f.doCleanups)

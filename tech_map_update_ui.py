@@ -19,6 +19,8 @@ def render(st, directory, sid, name, course_id, day, status_display):
     st.write(name+' さん')
     st.caption('先生が確認した一区切りは「完了」、途中までの学習経験は「学んだ」として残せます。入門クリアの認定ではありません。通常進捗は保存しません。')
     if st.button('MAP更新を閉じる', key='tm_update_close'):
+        if st.session_state.get('tech_map_saved_course_context') == (sid, course_id, str(day)):
+            st.session_state.pop('tech_map_saved_course_context', None)
         st.session_state.pop(key, None)
         st.session_state.pop('tech_map_update_draft', None)
         st.rerun()

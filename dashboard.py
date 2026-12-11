@@ -866,7 +866,11 @@ def load_kentei_results() -> pd.DataFrame:
     """Load (or create) kentei_results.csv."""
     if os.path.exists(KENTEI_RESULTS_CSV):
         try:
-            df = pd.read_csv(KENTEI_RESULTS_CSV)
+            df = pd.read_csv(
+                KENTEI_RESULTS_CSV,
+                converters={"student_id": str},
+                dtype={key: str for key in ("grade", "result", "score", "pass_date", "memo")},
+            )
             # 空行・空文字行を除外（誤って1行だけ空データが入っても合格扱いにならないように）
             for col in [
                 "student_id",
@@ -3498,16 +3502,18 @@ def _read_csv_cached_core(
     encoding: str,
     mtime_ns: int,
     size: int,
+    text_columns: tuple[str, ...] = (),
 ) -> pd.DataFrame:
     """d298: CSV読み込みをキャッシュする内部関数。
 
     mtime_ns と size を引数に含めることで、ファイル更新時は自然に再読込する。
     """
     path = Path(path_str)
+    converters = dict.fromkeys(text_columns, str)
     try:
-        return pd.read_csv(path, encoding=encoding)
+        return pd.read_csv(path, encoding=encoding, converters=converters)
     except UnicodeDecodeError:
-        return pd.read_csv(path, encoding="cp932")
+        return pd.read_csv(path, encoding="cp932", converters=converters)
 
 
 def clear_csv_cache() -> None:
@@ -3528,6 +3534,7 @@ def safe_read_csv(
     stop_on_missing: bool = False,
     show_message: bool = True,
     encoding: str = "utf-8",
+    text_columns: tuple[str, ...] = (),
 ) -> pd.DataFrame:
     """CSVを安全に読み込むヘルパー。
 
@@ -3535,6 +3542,7 @@ def safe_read_csv(
     - Streamlitはボタン操作のたびに全体を再実行するため、CSV読み込みをキャッシュする。
     - ファイルの更新時刻とサイズが変わると自動で読み直す。
     - 保存時は write_csv / write_csv_atomic 側でキャッシュをクリアする。
+    - text_columns に指定したID列は先頭の0を含めて保持する。
     """
     path = Path(path)
 
@@ -3550,6 +3558,7 @@ def safe_read_csv(
             encoding,
             int(stat.st_mtime_ns),
             int(stat.st_size),
+            text_columns,
         ).copy()
     except Exception as e:
         if show_message:
@@ -4880,6 +4889,34 @@ def course_history_mask(log_df: pd.DataFrame, student_id: str, course_id: str, s
             & data["note"].eq("course_done" if status == "done" else "course_skip"))
 
 
+def queue_course_completion_map_review(log_after, student_id, course_id):
+    """完了が消えたコースを根拠とする有効なMAP完了記録だけを案内する。"""
+    if not student_id or not course_id or course_history_mask(log_after, student_id, course_id, "done").any():
+        return
+    target = (student_id, course_id)
+    saved = st.session_state.get("tech_map_saved_course_context")
+    if saved and saved[:2] == target:
+        st.session_state.pop("tech_map_saved_course_context", None)
+        st.session_state.pop("tech_map_course_done_notice", None)
+        st.session_state.pop("tech_map_update_context", None)
+        st.session_state.pop("tech_map_update_draft", None)
+
+    from tech_map_events import COMPLETION, load, resolve
+    try:
+        records = resolve(load(DATA_DIR / "tech_map_events.csv")).values()
+    except (ValueError, OSError, UnicodeError):
+        # コース完了の取消は保存済み。MAPは専用画面で読込エラーを表示する。
+        return
+    if any(
+        row["student_id"] == student_id
+        and row["source_course_id"] == course_id
+        and row["milestone"] == COMPLETION
+        and row["event_type"] != "invalidation"
+        for row in records
+    ):
+        st.session_state["tech_map_course_cancel_notice"] = target
+
+
 def get_main_course_label(course_id: str) -> str:
     """course_idから、画面表示用のコース名を返す。"""
     cid = str(course_id).strip()
@@ -6034,7 +6071,7 @@ def next_transfer_request_id(df: pd.DataFrame) -> str:
 # =========================================================
 # Load data
 # =========================================================
-students = safe_read_csv(STUDENTS_CSV, ["student_id", "display_name"])
+students = safe_read_csv(STUDENTS_CSV, ["student_id", "display_name"], text_columns=("student_id",))
 # 読込失敗は列なしで返る。正常なヘッダーのみの0件CSVとは区別する。
 if not {"student_id", "display_name"}.issubset(students.columns):
     st.error("生徒マスタを読み込めないため処理を停止しました。0人として続行しません。")
@@ -6045,12 +6082,16 @@ students = sanitize_df(students)
 
 students = ensure_students_optional_cols(students)
 
-log = safe_read_csv(PROGRESS_LOG_CSV, ["date", "student_id", "curriculum", "item", "status", "note"])
+log = safe_read_csv(
+    PROGRESS_LOG_CSV, ["date", "student_id", "curriculum", "item", "status", "note"],
+    text_columns=("student_id", "course_id"),
+)
 
 student_schedule = safe_read_csv(
     STUDENT_SCHEDULE_CSV,
     ["student_id", "weekday", "slot", "session_type"],
     stop_on_missing=False,
+    text_columns=("student_id",),
 )
 
 timeslots = safe_read_csv(
@@ -6064,6 +6105,7 @@ schedule_overrides = safe_read_csv(
     SCHEDULE_OVERRIDES_CSV,
     ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"],
     stop_on_missing=False,
+    text_columns=("student_id",),
 )
 for _c in ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]:
     if _c not in schedule_overrides.columns:
@@ -6082,6 +6124,7 @@ monthly_schedule = safe_read_csv(
     MONTHLY_SCHEDULE_CSV,
     MONTHLY_SCHEDULE_COLS,
     stop_on_missing=False,
+    text_columns=("student_id",),
 )
 for _c in MONTHLY_SCHEDULE_COLS:
     if _c not in monthly_schedule.columns:
@@ -6096,6 +6139,7 @@ curr_courses = safe_read_csv(
     CURRICULUM_COURSES_CSV,
     ["course_id", "genre_id", "genre_name", "course_name", "course_order", "is_active"],
     stop_on_missing=False,
+    text_columns=("course_id",),
 )
 
 log = resolve_course_history_ids(log, curr_courses)
@@ -6104,12 +6148,14 @@ curr_tasks = safe_read_csv(
     CURRICULUM_TASKS_CSV,
     ["course_id", "task_id", "task_name", "order", "is_active", "student_id"],
     stop_on_missing=False,
+    text_columns=("student_id", "course_id", "task_id"),
 )
 
 curr_prog = safe_read_csv(
     CURRICULUM_PROGRESS_CSV,
     ["student_id", "course_id", "task_id", "is_done", "is_skip", "done_date", "note"],
     stop_on_missing=False,
+    text_columns=("student_id", "course_id", "task_id"),
 )
 # 必須列の検証に成功したCSVは、0件でも初回登録に利用できる。
 # 読込失敗・未作成・必須列不足の場合は safe_read_csv が列なしで返す。
@@ -6126,6 +6172,7 @@ kentei_prog = safe_read_csv(
     KENTEI_PROGRESS_CSV,
     ["student_id", "grade", "task_id", "is_done", "is_skip", "done_date", "note"],
     stop_on_missing=False,
+    text_columns=("student_id", "task_id"),
 )
 
 kentei_prog_available = len(kentei_prog.columns) > 0
@@ -6169,12 +6216,14 @@ kentei_tasks = safe_read_csv(
     KENTEI_TASKS_CSV,
     ["grade", "task_id", "task_name", "order", "student_id"],
     stop_on_missing=False,
+    text_columns=("student_id", "task_id"),
 )
 
 kentei_exam = safe_read_csv(
     KENTEI_EXAM_SCHEDULE_CSV,
     ["student_id", "exam_date", "exam_type", "grade", "note"],
     stop_on_missing=False,
+    text_columns=("student_id",),
 )
 
 # =========================================================
@@ -6190,6 +6239,7 @@ seat_assignments = safe_read_csv(
     SEAT_ASSIGNMENTS_CSV,
     SEAT_ASSIGNMENT_COLS,
     stop_on_missing=False,
+    text_columns=("student_id",),
 )
 
 # =========================================================
@@ -6206,6 +6256,7 @@ default_seats = safe_read_csv(
     DEFAULT_SEATS_CSV,
     DEFAULT_SEAT_COLS,
     stop_on_missing=False,
+    text_columns=("student_id",),
 )
 
 
@@ -8716,7 +8767,8 @@ if page == "閲覧":
 
     exam_sched = safe_read_csv(
         KENTEI_EXAM_SCHEDULE_CSV,
-        required_cols=["student_id", "grade", "exam_date", "exam_type", "kentei"]
+        required_cols=["student_id", "grade", "exam_date", "exam_type", "kentei"],
+        text_columns=("student_id",),
     ).copy() 
 
     if not exam_sched.empty:
@@ -11151,13 +11203,15 @@ if page == "閲覧":
             curr_prog_df = safe_read_csv(
                 CURRICULUM_PROGRESS_CSV,
                 required_cols=["student_id", "done_date"],
-                stop_on_missing=False
+                stop_on_missing=False,
+                text_columns=("student_id",),
             )
             curr_prog_df = sanitize_df(curr_prog_df)
             kentei_prog_df = safe_read_csv(
                 KENTEI_PROGRESS_CSV,
                 required_cols=["student_id", "done_date"],
-                stop_on_missing=False
+                stop_on_missing=False,
+                text_columns=("student_id",),
             )
             kentei_prog_df = sanitize_df(kentei_prog_df)
 
@@ -13444,6 +13498,13 @@ if page == "閲覧":
                     student_id = str(student_row["student_id"].iloc[0]).strip()
                   #  st.markdown(f"👤 **編集対象**：{student_id}｜{selected_student}")
 
+                    _map_cancel_notice = st.session_state.pop("tech_map_course_cancel_notice", None)
+                    if _map_cancel_notice and _map_cancel_notice[0] == student_id:
+                        st.info(
+                            f"取り消したコース（{_map_cancel_notice[1]}）を根拠とするTECH MAPの完了記録があります。"
+                            "管理（入力）の「TECH MAP確認」で掲載内容を再確認してください。"
+                        )
+
                     # 通常の新規完了日は今日。保存済み履歴と完了日訂正は絞らない。
                     curriculum_new_entry_allowed = False
                     try:
@@ -13765,6 +13826,8 @@ if page == "閲覧":
 
                                             df_log = df_log.loc[~cancel_mask].reset_index(drop=True)
                                             write_csv_atomic(df_log, PROGRESS_LOG_CSV)
+                                            if cancel_mask.any():
+                                                queue_course_completion_map_review(df_log, student_id, selected_course_id)
                                             st.success("コース完了を取り消しました。課題ごとの完了・スキップ記録は残っています。")
                                             st.rerun()
 
@@ -13833,6 +13896,11 @@ if page == "閲覧":
                                             df_log = pd.concat([df_log, pd.DataFrame([new_row])], ignore_index=True)
 
                                     write_csv_atomic(df_log, PROGRESS_LOG_CSV)
+                                    _map_saved_context = (new_row["student_id"], new_row["course_id"], today_str)
+                                    st.session_state["tech_map_saved_course_context"] = _map_saved_context
+                                    st.session_state["tech_map_course_done_notice"] = _map_saved_context
+                                    st.session_state.pop("tech_map_update_context", None)
+                                    st.session_state.pop("tech_map_update_draft", None)
                                     st.success("保存しました（コース完了）")
                                     st.rerun()
 
@@ -14074,17 +14142,41 @@ if page == "閲覧":
 
                         # Optional, separate recording; never part of progress persistence.
                         if is_progress_input and curriculum_new_entry_allowed:
-                            _tm_context = (student_id, str(selected_course_id), dt.date.today().isoformat())
+                            _tm_saved = st.session_state.get("tech_map_saved_course_context")
+                            if _tm_saved and _tm_saved[0] != student_id:
+                                st.session_state.pop("tech_map_saved_course_context", None)
+                                _tm_saved = None
+                            _tm_context = _tm_saved or (student_id, str(selected_course_id), dt.date.today().isoformat())
                             if st.session_state.get("tech_map_update_context") != _tm_context:
                                 st.session_state.pop("tech_map_update_context", None)
                                 st.session_state.pop("tech_map_update_draft", None)
-                            if st.button("個別MAPを更新", key="tech_map_update_open"):
+                            _tm_new_completion = st.session_state.pop("tech_map_course_done_notice", None)
+                            if _tm_saved and _tm_new_completion == _tm_saved:
+                                st.caption("コース完了を保存しました。必要に応じて「個別MAPを更新」でTECH MAPの内容を確認してください。")
+                            _tm_available = _tm_context[1] in course_label_by_id
+                            if _tm_saved:
+                                _tm_available = _tm_available and course_history_mask(
+                                    log, student_id, _tm_context[1], "done"
+                                ).any()
+                                if _tm_available:
+                                    st.caption(f"MAP更新の対象：{selected_student_raw} さん ／ {course_label_by_id[_tm_context[1]]}")
+                                else:
+                                    st.info("保存時のコースまたは完了記録を確認できません。カリキュラムの記録を確認してください。")
+                                    st.session_state.pop("tech_map_update_context", None)
+                                    st.session_state.pop("tech_map_update_draft", None)
+                                if st.button("保存時のMAP更新対象を解除", key="tech_map_saved_course_clear"):
+                                    st.session_state.pop("tech_map_saved_course_context", None)
+                                    st.session_state.pop("tech_map_update_context", None)
+                                    st.session_state.pop("tech_map_update_draft", None)
+                                    st.rerun()
+                            if st.button("個別MAPを更新", key="tech_map_update_open", disabled=not _tm_available):
                                 st.session_state["tech_map_update_context"] = _tm_context
                                 st.session_state.pop("tech_map_update_draft", None)
-                            if st.session_state.get("tech_map_update_context"):
+                            if _tm_available and st.session_state.get("tech_map_update_context") == _tm_context:
                                 from tech_map_update_ui import render as render_map_update
-                                render_map_update(st, DATA_DIR, student_id, selected_student_raw,
-                                                  str(selected_course_id), dt.date.today(), student_status_display)
+                                _tm_sid, _tm_course, _tm_day = _tm_context
+                                render_map_update(st, DATA_DIR, _tm_sid, selected_student_raw,
+                                                  _tm_course, dt.date.fromisoformat(_tm_day), student_status_display)
     
     
     if sidebar_view_mode == "検定課題":
@@ -14328,7 +14420,6 @@ if page == "閲覧":
 
             if tasks.empty:
                 st.info("この級の課題が登録されていません。")
-                st.stop()
 
             tasks["order_num"] = pd.to_numeric(
                 tasks["order"],
@@ -14427,6 +14518,7 @@ if page == "閲覧":
                 if st.button(
                     "💾 この級の課題順を保存",
                     key=f"kentei_order_save_{student_id}_{grade_sel}",
+                    disabled=tasks.empty,
                     use_container_width=True,
                 ):
                     _order_df = pd.DataFrame(_order_edit_rows)
@@ -14453,6 +14545,7 @@ if page == "閲覧":
                             KENTEI_TASKS_CSV,
                             ["grade", "task_id", "task_name", "order", "student_id"],
                             stop_on_missing=False,
+                            text_columns=("student_id", "task_id"),
                         )
                         if _master.empty:
                             st.error("kentei_tasks.csv を読み込めませんでした。")
@@ -14514,7 +14607,8 @@ if page == "閲覧":
                             )
                             st.rerun()
 
-            st.markdown("### 課題一覧")
+            if not tasks.empty:
+                st.markdown("### 課題一覧")
             updated = []
 
 
@@ -14599,10 +14693,17 @@ if page == "閲覧":
             # 🎓 検定 合格登録（B方式）
             #   ※ 合格判定は kentei_results.csv のみ（Single Source of Truth）
             # =========================================================
+            from certification_map import SCRATCH_PASS_RESULTS, scratch_map_days
+
+            map_recheck_message = "検定MAPに掲載される合格・受験日が変わりました。「検定MAPを開く」で内容を再確認してください。"
+            map_recheck = st.session_state.pop("certification_result_map_recheck", None)
+            map_notice = st.empty()
+            if map_recheck == student_id:
+                map_notice.caption(map_recheck_message)
             if st.button("検定MAPを開く", key="kentei_map_open"):
                 st.session_state["pending_page"] = "管理（入力）"
                 st.session_state["pending_admin_section"] = "🏅 検定MAP"
-                st.session_state["certification_student"] = str(student_id)
+                st.session_state["certification_requested_student"] = student_id
                 st.rerun()
 
             with st.expander("🎓 検定 合格登録（B方式）", expanded=True):
@@ -14617,6 +14718,22 @@ if page == "閲覧":
 
                 student_for_pass = str(student_id).strip()
                 st.info(f"対象生徒: {student_for_pass}｜{selected_student}")
+
+                def save_exam_history(frame):
+                    try:
+                        save_kentei_results(frame)
+                    except (OSError, UnicodeError):
+                        st.error("検定結果を保存できませんでした。内容を確認して再試行してください。")
+                        st.stop()
+
+                def exam_outcome_recorded(frame, grade, day, outcome):
+                    same_outcomes = (
+                        SCRATCH_PASS_RESULTS if outcome == "合格" else ("不合格", "fail", "failed")
+                    )
+                    same_result = frame.loc[frame["result"].str.lower().isin(same_outcomes)]
+                    return kentei_result_status_for_exam(
+                        same_result, student_for_pass, grade, day
+                    ).startswith("登録済み")
 
                 # =====================================================
                 # 🎫 検定予定から結果登録
@@ -14794,12 +14911,15 @@ if page == "閲覧":
                             )
                         elif grade_for_pass.strip() == "":
                             st.error("級を入力してください。")
+                        elif exam_outcome_recorded(results_df, grade_for_pass.strip(), pass_date, result_for_exam):
+                            st.info("同じ受験日の同じ結果は登録済みです。変更する場合は受験履歴から修正してください。")
                         else:
-                            # 不合格→再受験→合格の履歴を残すため、
-                            # 同じ級の過去記録は削除しない。
+                            passed_grade = grade_for_pass.strip()
+                            before_map = scratch_map_days(results_df, student_for_pass)
+                            # 過去の試行と、同日の合否が異なる履歴は保持する。
                             new_row = pd.DataFrame([{
-                                "student_id": str(student_for_pass).strip(),
-                                "grade": str(grade_for_pass).strip(),
+                                "student_id": student_for_pass,
+                                "grade": passed_grade,
                                 "result": str(result_for_exam).strip(),
                                 "score": str(score_for_pass).strip(),
                                 "pass_date": str(pass_date),
@@ -14810,7 +14930,13 @@ if page == "閲覧":
                                 [results_df, new_row],
                                 ignore_index=True,
                             )
-                            save_kentei_results(results_df)
+                            save_exam_history(results_df)
+                            if result_for_exam == "合格" and pass_date <= date.today():
+                                after_map = scratch_map_days(results_df, student_for_pass)
+                                if passed_grade not in before_map and passed_grade in after_map:
+                                    map_notice.caption("合格を保存しました。「検定MAPを開く」で確認し、必要に応じてPDFを更新してください。")
+                                elif before_map != after_map:
+                                    map_notice.caption(map_recheck_message)
 
                             # 合格時だけ検定練習中フラグを自動OFFにする。
                             if result_for_exam != "合格":
@@ -14822,17 +14948,16 @@ if page == "閲覧":
                                 # 検定合格登録した級が、検定練習中フラグの対象級なら自動OFF。
                                 # 合格後も課題の候補で検定課題を優先し続けることを防ぐ。
                                 try:
-                                    _passed_grade = str(grade_for_pass).strip()
                                     _saved_training_grade = get_kentei_training_grade(student_for_pass)
                                     if is_kentei_training_active(student_for_pass) and (
-                                        str(_saved_training_grade).strip() == _passed_grade
+                                        str(_saved_training_grade).strip() == passed_grade
                                         or str(_saved_training_grade).strip() == ""
                                     ):
                                         upsert_kentei_training_status(
                                             student_id=student_for_pass,
                                             is_training=False,
                                             grade="",
-                                            note=f"{_passed_grade}級の合格登録により自動OFF",
+                                            note=f"{passed_grade}級の合格登録により自動OFF",
                                         )
                                         st.success("合格登録しました。検定練習中フラグもOFFにしました。")
                                     else:
@@ -14870,8 +14995,10 @@ if page == "閲覧":
                             return f"{d}｜{g}級｜{result_value}｜{m}"
                         return f"{d}｜{g}級｜{result_value}"
 
-                    df_s = df_s.reset_index(drop=True)
+                    df_s = df_s.reset_index(names="_source_index")
                     df_s["_label"] = df_s.apply(_mk_label, axis=1)
+                    for i in df_s.index[df_s["_label"].duplicated(keep=False)]:
+                        df_s.at[i, "_label"] += f"｜履歴{i + 1}"
 
                     picked_label = st.selectbox(
                         "修正したい行を選択",
@@ -14892,20 +15019,21 @@ if page == "閲覧":
 
                     try:
                         _d = pd.to_datetime(row.get("pass_date", ""), errors="coerce")
-                        _d = _d.date() if pd.notna(_d) else date.today()
+                        _d = _d.date() if pd.notna(_d) else None
                     except Exception:
-                        _d = date.today()
+                        _d = None
 
 
                     current_result = str(
                         row.get("result", "合格")
                     ).strip() or "合格"
+                    current_is_pass = current_result.lower() in SCRATCH_PASS_RESULTS
                     edit_result = st.radio(
                         "結果（修正）",
                         ["合格", "不合格"],
                         index=(
                             0
-                            if current_result == "合格"
+                            if current_is_pass
                             else 1
                         ),
                         horizontal=True,
@@ -14944,31 +15072,28 @@ if page == "閲覧":
                     col1, col2, col3 = st.columns([1, 1, 2])
                     with col1:
                         if st.button('💾 変更を保存', key=f"pass_save_edit_{edit_key_base}"):
-                            sid = str(student_for_pass).strip()
-                            old_g = str(row.get("grade", "")).strip()
-                            old_d = str(row.get("pass_date", "")).strip()
-                            old_m = str(row.get("memo", "")).strip()
-
-                            mask = (
-                                results_df["student_id"].astype(str).str.strip() == sid
-                            ) & (
-                                results_df["grade"].astype(str).str.strip() == old_g
-                            ) & (
-                                results_df["pass_date"].astype(str).str.strip() == old_d
-                            ) & (
-                                results_df["memo"].astype(str).str.strip() == old_m
-                            )
-                            idxs = results_df.index[mask].tolist()
-                            if not idxs:
-                                st.error("修正対象が見つかりませんでした（CSV手修正などで一致しない可能性）。")
+                            source_index = row["_source_index"]
+                            updated = {
+                                "result": current_result if edit_result == "合格" and current_is_pass else edit_result,
+                                "grade": edit_grade.strip(),
+                                "score": edit_score.strip(),
+                                "pass_date": str(row["pass_date"]) if edit_date in (None, _d) else str(edit_date),
+                                "memo": edit_memo.strip(),
+                            }
+                            if all(str(row[col]) == value for col, value in updated.items()):
+                                st.info("変更はありません。")
+                            elif exam_outcome_recorded(
+                                results_df.drop(index=source_index), updated["grade"],
+                                updated["pass_date"], edit_result,
+                            ) and any(str(row[col]) != updated[col] for col in ("result", "grade", "pass_date")):
+                                st.info("同じ受験日の同じ結果は登録済みです。受験履歴を確認してください。")
                             else:
-                                i = idxs[0]
-                                results_df.loc[i, "result"] = str(edit_result).strip()
-                                results_df.loc[i, "grade"] = str(edit_grade).strip()
-                                results_df.loc[i, "score"] = str(edit_score).strip()
-                                results_df.loc[i, "pass_date"] = str(edit_date)
-                                results_df.loc[i, "memo"] = str(edit_memo).strip()
-                                save_kentei_results(results_df)
+                                before_map = scratch_map_days(results_df, student_for_pass)
+                                for col, value in updated.items():
+                                    results_df.at[source_index, col] = value
+                                save_exam_history(results_df)
+                                if before_map != scratch_map_days(results_df, student_for_pass):
+                                    st.session_state["certification_result_map_recheck"] = student_for_pass
                                 st.success("修正しました。")
                                 st.rerun()
 
@@ -14986,24 +15111,11 @@ if page == "閲覧":
                             key=f"pass_del_confirm_{edit_key_base}"
                         )
                         if st.button("🗑️ この受験記録を削除", disabled=(not confirm), key="pass_delete_btn"):
-                            sid = str(student_for_pass).strip()
-                            old_g = str(row.get("grade", "")).strip()
-                            old_d = str(row.get("pass_date", "")).strip()
-                            old_m = str(row.get("memo", "")).strip()
-
-                            mask = (
-                                results_df["student_id"].astype(str).str.strip() == sid
-                            ) & (
-                                results_df["grade"].astype(str).str.strip() == old_g
-                            ) & (
-                                results_df["pass_date"].astype(str).str.strip() == old_d
-                            ) & (
-                                results_df["memo"].astype(str).str.strip() == old_m
-                            )
-                            before = len(results_df)
-                            results_df = results_df.loc[~mask].copy()
-                            after = len(results_df)
-                            save_kentei_results(results_df)
+                            before_map = scratch_map_days(results_df, student_for_pass)
+                            results_df = results_df.drop(index=row["_source_index"])
+                            save_exam_history(results_df)
+                            if before_map != scratch_map_days(results_df, student_for_pass):
+                                st.session_state["certification_result_map_recheck"] = student_for_pass
 
                             if undo_progress:
                                 try:
@@ -15011,16 +15123,16 @@ if page == "閲覧":
                                         prog = kentei_prog
                                         if "student_id" in prog.columns and "grade" in prog.columns and "status" in prog.columns:
                                             pmask = (
-                                                prog["student_id"].astype(str).str.strip() == sid
+                                                prog["student_id"].astype(str).str.strip() == student_for_pass
                                             ) & (
-                                                prog["grade"].astype(str).str.strip() == old_g
+                                                prog["grade"].astype(str).str.strip() == str(row["grade"]).strip()
                                             )
                                             prog.loc[pmask, "status"] = ""
                                             write_csv_atomic(prog, KENTEI_PROGRESS_CSV)
                                 except Exception:
                                     st.warning("進捗の戻しでエラーが出ました（合格記録の削除は完了しています）。")
 
-                            st.success(f"削除しました（{before-after}件）。")
+                            st.success("削除しました（1件）。")
                             st.rerun()
 
 
@@ -20053,6 +20165,13 @@ elif page == "管理（入力）":
         st.subheader("📘 カリキュラム / 課題 管理")
         st.caption("対象を切り替える前に、コースは一覧へ反映、課題は変更を保存してください。")
         st.caption("カリキュラム（コース）と課題（タスク）を、CSVを直接触らずにUIから編集できます。保存時に自動バックアップも作ります。")
+        _map_cancel_notice = st.session_state.pop("tech_map_course_cancel_notice", None)
+        if _map_cancel_notice:
+            _map_sid, _map_course = _map_cancel_notice
+            st.info(
+                f"取り消したコース（{_map_course}）を根拠とするTECH MAPの完了記録があります。"
+                f"「TECH MAP確認」で対象（生徒ID {_map_sid}）の掲載内容を再確認してください。"
+            )
         
         override_done_lock = st.checkbox(
             "⚠ 完了済み課題を編集する（通常はOFF）",
@@ -20182,6 +20301,11 @@ elif page == "管理（入力）":
 
                             backup_file(PROGRESS_LOG_CSV)
                             write_csv_atomic(log2, PROGRESS_LOG_CSV)
+                            queue_course_completion_map_review(
+                                log2,
+                                str(selected_course_done_row.get("student_id", "")).strip(),
+                                str(selected_course_done_row.get("course_id", "")).strip(),
+                            )
                             st.success("コース完了を取り消しました。課題ごとの進捗記録は残っています。")
                             st.rerun()
         else:

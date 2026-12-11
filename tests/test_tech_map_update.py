@@ -301,3 +301,169 @@ class UpdateUiTests(TestCase):
         a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
         self.assertEqual(a.button(key='tm_update_execute').label,'PDFを更新（上書き）')
         pd.testing.assert_frame_equal(before,ev.load(self.f.data/'tech_map_events.csv'))
+
+
+class CourseCompletionMapUiTests(TestCase):
+    def setUp(self):
+        self.f = fixture.ProgressUiTests()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.f.write('students.csv', [
+            dict(student_id='002', display_name='架空生徒A', is_active='true'),
+            dict(student_id='2', display_name='架空生徒B', is_active='true'),
+        ])
+        self.f.write('curriculum_courses.csv', [
+            dict(course_id='001', genre_id='G', genre_name='架空教材',
+                 course_name='前の教材', course_order=1, is_active='true'),
+            dict(course_id='1', genre_id='G', genre_name='架空教材',
+                 course_name='次の教材', course_order=2, is_active='true'),
+        ])
+        self.f.write('curriculum_tasks.csv', [
+            dict(course_id=cid, task_id=tid, task_name=label, order=1, is_active='true')
+            for cid, tid, label in [('001', 'T01', '前の課題'), ('1', 'T02', '次の課題')]
+        ])
+        self.log = self.f.data / 'progress_log.csv'
+        self.events = self.f.data / 'tech_map_events.csv'
+        self.output = self.f.root / 'maps'
+        upd.save_output(self.f.data, str(self.output))
+
+    def open_progress(self):
+        from streamlit.testing.v1 import AppTest
+        app = AppTest.from_file(str(self.f.app), default_timeout=40)
+        app.session_state['auth_ok'] = True
+        app.session_state['override_done_lock'] = True
+        app.session_state['sidebar_student'] = '架空生徒A'
+        app.run()
+        return self.check(app.button(key='app_nav_進捗').click().run())
+
+    def check(self, app):
+        self.assertFalse(app.exception, [error.message for error in app.exception])
+        return app
+
+    def count_completion_notices(self, app):
+        return sum('コース完了を保存しました。必要に応じて' in text.value for text in app.caption)
+
+    def count_cancel_notices(self, app):
+        return sum('TECH MAPの完了記録があります' in text.value for text in app.info)
+
+    def append_event(self, sid, course_id, milestone):
+        event = ev.make_event(sid, 'python', milestone, date.today(), source_course_id=course_id)
+        ev.save(self.events, event, lambda _: None)
+
+    def finish_first(self, app):
+        self.check(app.checkbox(key='mark_course_done_002_001').check().run())
+        self.check(app.button(key='save_course_done_002_001').click().run())
+
+    def test_finish_guides_once_and_explicit_update_keeps_saved_student_and_course(self):
+        self.append_event('002', '001', 'experienced')
+        original_events = self.events.read_bytes()
+        app = self.open_progress()
+        self.assertTrue(app.selectbox(key='progress_course_002').value.endswith('[001]'))
+        with patch.object(upd, 'generate_pdf', side_effect=AssertionError('PDFは明示操作まで生成しない')):
+            self.finish_first(app)
+            self.assertTrue(app.selectbox(key='progress_course_002').value.endswith('[1]'))
+            self.assertEqual(self.count_completion_notices(app), 1)
+            self.assertTrue(any('MAP更新の対象：架空生徒A' in item.value and '[001]' in item.value for item in app.caption))
+            self.check(app.run())
+            self.assertEqual(self.count_completion_notices(app), 0)
+            self.check(app.button(key='tech_map_update_open').click().run())
+            self.assertEqual(app.session_state['tech_map_update_context'], ('002', '001', str(date.today())))
+            self.check(app.selectbox(key='tm_update_technology_002_001').set_value('python').run())
+            self.assertTrue(any('対象教材：前の教材' in item.value for item in app.caption))
+            self.assertEqual(self.events.read_bytes(), original_events)
+            self.assertFalse(self.output.exists())
+
+        milestone = next(item for item in app.radio if item.label == 'MAPに残す内容')
+        self.check(milestone.set_value('experienced').run())
+        self.assertEqual(app.button(key='tm_update_execute').label, 'PDFを更新（上書き）')
+        self.check(app.button(key='tm_update_execute').click().run())
+        self.assertEqual(self.events.read_bytes(), original_events)
+        pdf_path = upd.pdf_path(self.output, '002', '架空生徒A')
+        original_pdf = pdf_path.read_bytes()
+        original_log = self.log.read_bytes()
+        with patch.object(upd, 'generate_pdf', side_effect=ValueError('合成PDF失敗')):
+            self.check(app.button(key='tm_update_execute').click().run())
+        self.assertEqual(pdf_path.read_bytes(), original_pdf)
+        self.assertEqual(self.log.read_bytes(), original_log)
+        self.assertEqual(self.events.read_bytes(), original_events)
+        self.assertTrue(any('PDFは更新できていません' in item.value for item in app.warning))
+        saved = pd.read_csv(self.log, dtype=str)
+        self.assertEqual(saved[['student_id', 'course_id', 'note']].values.tolist(), [['002', '001', 'course_done']])
+        self.check(app.button(key='tm_update_close').click().run())
+        self.check(app.selectbox(key='progress_course_002').select('架空教材｜前の教材  [001]').run())
+        self.assertNotIn('save_course_done_002_001', {button.key for button in app.button})
+        self.assertEqual(self.count_completion_notices(app), 0)
+        self.check(app.selectbox(key='sidebar_student').set_value('架空生徒B').run())
+        self.check(app.button(key='tech_map_update_open').click().run())
+        self.assertEqual(app.session_state['tech_map_update_context'][:2], ('2', '001'))
+
+    def test_task_skip_and_course_save_failure_show_no_new_completion_reminder(self):
+        app = self.open_progress()
+        self.check(app.selectbox(key='curr_state_002_001_T01').set_value('完了').run())
+        task_save = next(button for button in app.button if button.label == '💾 保存（カリキュラム課題）')
+        self.check(task_save.click().run())
+        self.assertEqual(self.count_completion_notices(app), 0)
+        self.check(app.selectbox(key='progress_course_002').select('架空教材｜前の教材  [001]').run())
+        self.check(app.checkbox(key='mark_course_done_002_001').check().run())
+        original_replace = Path.replace
+
+        def reject_log_replace(path, target):
+            if target == self.log:
+                raise OSError('合成保存失敗')
+            return original_replace(path, target)
+
+        before = self.log.read_bytes()
+        with patch.object(Path, 'replace', reject_log_replace):
+            app.button(key='save_course_done_002_001').click().run()
+        self.assertTrue(any('合成保存失敗' in error.message for error in app.exception))
+        self.assertEqual(self.log.read_bytes(), before)
+        self.assertEqual(self.count_completion_notices(app), 0)
+        self.assertNotIn('tech_map_saved_course_context', app.session_state)
+        self.check(app.run())
+        self.check(app.checkbox(key='mark_course_done_002_001').uncheck().run())
+        self.check(app.checkbox(key='mark_course_skip_002_001').check().run())
+        self.check(app.button(key='save_course_skip_002_001').click().run())
+        self.assertEqual(self.count_completion_notices(app), 0)
+        self.assertFalse(self.events.exists())
+        self.assertFalse(self.output.exists())
+
+    def test_progress_cancel_notifies_only_for_exact_linked_completion(self):
+        self.append_event('002', '001', 'experienced')
+        self.append_event('2', '001', ev.COMPLETION)
+        app = self.open_progress()
+        self.finish_first(app)
+        self.check(app.selectbox(key='progress_course_002').select('架空教材｜前の教材  [001]').run())
+        self.check(app.checkbox(key='confirm_cancel_course_done_here_002_001').check().run())
+        self.check(app.button(key='cancel_course_done_here_002_001').click().run())
+        self.assertEqual(self.count_cancel_notices(app), 0)
+        self.assertNotIn('tech_map_saved_course_context', app.session_state)
+
+        self.append_event('002', '001', ev.COMPLETION)
+        original_events = self.events.read_bytes()
+        self.finish_first(app)
+        self.check(app.selectbox(key='progress_course_002').select('架空教材｜前の教材  [001]').run())
+        self.check(app.checkbox(key='confirm_cancel_course_done_here_002_001').check().run())
+        self.check(app.button(key='cancel_course_done_here_002_001').click().run())
+        self.assertEqual(self.count_cancel_notices(app), 1)
+        self.assertEqual(self.count_completion_notices(app), 0)
+        self.assertEqual(self.events.read_bytes(), original_events)
+        self.assertTrue(pd.read_csv(self.log).empty)
+        self.check(app.run())
+        self.assertEqual(self.count_cancel_notices(app), 0)
+
+    def test_management_cancel_shows_review_instead_of_removing_map_entry(self):
+        self.append_event('002', '001', ev.COMPLETION)
+        original_events = self.events.read_bytes()
+        app = self.open_progress()
+        self.finish_first(app)
+        self.check(app.sidebar.radio(key='page_widget').set_value('管理（入力）').run())
+        self.check(app.selectbox(key='admin_section_selector').set_value('📘 カリキュラム管理').run())
+        self.check(app.checkbox(key='override_done_lock_admin').check().run())
+        self.check(app.checkbox(key='confirm_cancel_course_done').check().run())
+        self.check(app.button(key='cancel_course_done_btn').click().run())
+        self.assertEqual(self.count_cancel_notices(app), 1)
+        self.assertTrue(any('生徒ID 002' in item.value for item in app.info))
+        self.assertEqual(self.events.read_bytes(), original_events)
+        self.assertTrue(pd.read_csv(self.log).empty)
+        self.check(app.run())
+        self.assertEqual(self.count_cancel_notices(app), 0)
