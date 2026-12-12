@@ -8402,7 +8402,8 @@ if page == "閲覧":
     # Top metrics
     # =========================================================
     active_students_count = int(_sidebar_enrolled.sum())
-    st.caption(f"今日の在籍生徒数：{active_students_count}人")
+    if is_attendance_input:
+        st.caption(f"今日の在籍生徒数：{active_students_count}人")
 
     # =========================================================
     # Current per student: prefer non-done (latest), else latest row
@@ -8694,10 +8695,11 @@ if page == "閲覧":
     if _summary_sub_other_pending:
         _summary_message += f"　サブ課題の確認待ち（その他の日付）：{_summary_sub_other_pending}件"
 
-    st.markdown(
-        f'        <div style="\n            background: linear-gradient(90deg, #f1e8ff 0%, #eadcff 100%);\n            border: 2px solid #8b5cf6;\n            border-radius: 14px;\n            padding: 16px 20px;\n            margin: 4px 0 18px 0;\n            color: #3b1d70;\n        ">\n          <div style="font-size:1.12rem; font-weight:800; margin-bottom:5px;">🟣 最終確認｜今日の入力状況</div>\n          <div style="font-size:1.02rem; font-weight:650;">{_summary_message}</div>\n        </div>',
-        unsafe_allow_html=True,
-    )
+    if is_attendance_input:
+        st.markdown(
+            f'        <div style="\n            background: linear-gradient(90deg, #f1e8ff 0%, #eadcff 100%);\n            border: 2px solid #8b5cf6;\n            border-radius: 14px;\n            padding: 16px 20px;\n            margin: 4px 0 18px 0;\n            color: #3b1d70;\n        ">\n          <div style="font-size:1.12rem; font-weight:800; margin-bottom:5px;">🟣 最終確認｜今日の入力状況</div>\n          <div style="font-size:1.02rem; font-weight:650;">{_summary_message}</div>\n        </div>',
+            unsafe_allow_html=True,
+        )
 
     # =========================================================
     # 出席カードと課題候補に使う、本日受験する生徒と級
@@ -8741,8 +8743,6 @@ if page == "閲覧":
             for _, _r in _today_exam_rows.iterrows()
             if str(_r.get("student_id", "")).strip()
         }
-
-    st.divider()
 
     # =========================================================
     # Today schedule (top)
@@ -9212,7 +9212,7 @@ if page == "閲覧":
                 overdue_rows.append(row_data)
 
                     
-    if show_progress_warning:
+    if is_attendance_input and show_progress_warning:
         st.warning("⚠ 進捗登録がまだです")
 
     def render_unfinished_section(title: str, df: pd.DataFrame, key_prefix: str):
@@ -9247,10 +9247,6 @@ if page == "閲覧":
             na_position="last"
         ).reset_index(drop=True)
 
-
-        if not is_daily_input:
-            st.dataframe(show_df.drop(columns=["priority"], errors="ignore"), hide_index=True, use_container_width=True)
-            return
 
         st.caption("未完了タスクから出欠登録できます。進捗を登録する場合は「この生徒」で対象生徒へ移動できます。")
 
@@ -9414,7 +9410,7 @@ if page == "閲覧":
 
 
             with c6:
-                if is_progress_input and st.button(
+                if st.button(
                     "進捗なしで完了",
                     key=f"{key_prefix}_no_progress_{d_str}_{sid}_{slot}_{i}",
                     disabled=progress_done
@@ -9458,12 +9454,13 @@ if page == "閲覧":
     today_df = pd.DataFrame(today_rows)
     today_count = len(today_df)
 
-    if today_count > 0:
-        st.warning(f"⚠️ 今日の未完了タスク：{today_count}件あります（最優先）")
-    elif _today_unfinished_error:
-        st.info("在籍日付エラーのため、今日の未完了タスクは表示していません。")
-    else:
-        st.success("✅ 今日の未完了タスクはありません")
+    if is_attendance_input:
+        if today_count > 0:
+            st.warning(f"⚠️ 今日の未完了タスク：{today_count}件あります（最優先）")
+        elif _today_unfinished_error:
+            st.info("在籍日付エラーのため、今日の未完了タスクは表示していません。")
+        else:
+            st.success("✅ 今日の未完了タスクはありません")
 
 
     # 出席カードに混在していた今日の「進捗なし」操作は、選択生徒の進捗画面へ。
@@ -9532,165 +9529,158 @@ if page == "閲覧":
                     except Exception as exc:
                         st.error(f"進捗なしを保存できませんでした：{exc}")
 
-    st.divider()
-
-
     overdue_df = pd.DataFrame(overdue_rows)
-    
-    if overdue_rows:
-        with st.expander("昨日以前の未完了 確認用", expanded=False):
-            st.caption("昨日以前は、保存済み月スケジュールとスケジュール例外だけを見て判定します。現在の固定スケジュール変更には引っ張られません。")
-            debug_overdue = pd.DataFrame(overdue_rows)
-            show_cols = [c for c in ["日付", "student_id", "生徒", "コマ", "種別", "状態"] if c in debug_overdue.columns]
-            st.dataframe(debug_overdue[show_cols], use_container_width=True, hide_index=True)
+    if is_attendance_input:
+        st.divider()
+        if overdue_rows:
+            with st.expander("昨日以前の未完了 確認用", expanded=False):
+                st.caption("昨日以前は、保存済み月スケジュールとスケジュール例外だけを見て判定します。現在の固定スケジュール変更には引っ張られません。")
+                debug_overdue = pd.DataFrame(overdue_rows)
+                show_cols = [c for c in ["日付", "student_id", "生徒", "コマ", "種別", "状態"] if c in debug_overdue.columns]
+                st.dataframe(debug_overdue[show_cols], use_container_width=True, hide_index=True)
 
 
-    overdue_count = len(overdue_df)
-    if overdue_count > 0:
-        st.error(f"🚨 未完了タスク（昨日以前）：{overdue_count}件あります（優先的に対応してください）")
-        render_unfinished_section("🚨 未完了タスク（昨日以前）", overdue_df, "overdue")
-    else:
-        st.success("✅ 未完了タスク（昨日以前）はありません")
-
-    st.divider()
-
-    # =====================================================
-    # 🧩 サブ課題の日別確認（d300）
-    # -----------------------------------------------------
-    # 出席済みの日に「完了」または「実施なし」が押されなければpendingが残る。
-    # 翌日以降もここへ表示し、登録忘れを見える化する。
-    # =====================================================
-    _sub_daily_flash = st.session_state.pop("sub_daily_flash", "")
-    _sub_daily_flash_is_error = st.session_state.pop(
-        "sub_daily_flash_is_error", False
-    )
-    if _sub_daily_flash:
-        if _sub_daily_flash_is_error:
-            st.error(_sub_daily_flash)
+        overdue_count = len(overdue_df)
+        if overdue_count > 0:
+            st.error(f"🚨 未完了タスク（昨日以前）：{overdue_count}件あります（優先的に対応してください）")
+            render_unfinished_section("🚨 未完了タスク（昨日以前）", overdue_df, "overdue")
         else:
-            st.success(_sub_daily_flash)
+            st.success("✅ 未完了タスク（昨日以前）はありません")
 
-    if is_feature_paused("subtask", today):
-        st.info("サブ課題は一時停止中です。割当・進行位置・履歴は保持されています。")
-    with st.expander("サブ課題の保存済み履歴", expanded=False):
-        st.dataframe(_summary_sub_df, hide_index=True, use_container_width=True)
-        st.dataframe(load_sub_progress_log(), hide_index=True, use_container_width=True)
+        st.divider()
 
-    if is_feature_paused("typing", today):
-        st.info("タイピングは一時停止中です。保存済みの記録は保持されています。")
-    with st.expander("タイピングの保存済み履歴", expanded=False):
-        st.dataframe(_summary_typing_df, hide_index=True, use_container_width=True)
-
-    # 要約と同じ保存済みpendingを表示。新規実施候補の在籍ルールには接続しない。
-    pending_sub_daily = _summary_sub_pending.copy()
-
-    if pending_sub_daily.empty:
-        st.success("✅ サブ課題の確認漏れはありません")
-    else:
-        _student_name_for_sub_daily = dict(
-            zip(
-                students["student_id"].astype(str).str.strip(),
-                students["display_name"].fillna("").astype(str).str.strip(),
-            )
-        ) if not students.empty else {}
-        _sub_master_daily_df = load_sub_curricula()
-        _sub_items_daily_df = load_sub_curriculum_items()
-        _sub_name_for_daily = dict(
-            zip(
-                _sub_master_daily_df["sub_id"].astype(str).str.strip(),
-                _sub_master_daily_df["sub_name"].astype(str).str.strip(),
-            )
-        ) if not _sub_master_daily_df.empty else {}
-        _item_name_for_daily = dict(
-            zip(
-                _sub_items_daily_df["item_id"].astype(str).str.strip(),
-                _sub_items_daily_df["item_name"].astype(str).str.strip(),
-            )
-        ) if not _sub_items_daily_df.empty else {}
-
-        pending_sub_daily["_date_dt"] = pd.to_datetime(
-            pending_sub_daily["date"], errors="coerce"
+        # =====================================================
+        # 🧩 サブ課題の日別確認（d300）
+        # -----------------------------------------------------
+        # 出席済みの日に「完了」または「実施なし」が押されなければpendingが残る。
+        # 翌日以降もここへ表示し、登録忘れを見える化する。
+        # =====================================================
+        _sub_daily_flash = st.session_state.pop("sub_daily_flash", "")
+        _sub_daily_flash_is_error = st.session_state.pop(
+            "sub_daily_flash_is_error", False
         )
-        pending_sub_daily = pending_sub_daily.sort_values(
-            ["_date_dt", "student_id"],
-            na_position="last",
-        )
+        if _sub_daily_flash:
+            if _sub_daily_flash_is_error:
+                st.error(_sub_daily_flash)
+            else:
+                st.success(_sub_daily_flash)
 
-        _today_sub_pending_count = int(
-            pending_sub_daily["date"].eq(str(today)).sum()
-        )
-        _past_sub_pending_count = int(
-            (pending_sub_daily["date"] < str(today)).sum()
-        )
+        if is_feature_paused("subtask", today):
+            st.info("サブ課題は一時停止中です。割当・進行位置・履歴は保持されています。")
+        with st.expander("サブ課題の保存済み履歴", expanded=False):
+            st.dataframe(_summary_sub_df, hide_index=True, use_container_width=True)
+            st.dataframe(load_sub_progress_log(), hide_index=True, use_container_width=True)
 
-        if _past_sub_pending_count:
-            st.error(
-                f"🚨 サブ課題確認未（昨日以前）："
-                f"{_past_sub_pending_count}件あります"
+        if is_feature_paused("typing", today):
+            st.info("タイピングは一時停止中です。保存済みの記録は保持されています。")
+        with st.expander("タイピングの保存済み履歴", expanded=False):
+            st.dataframe(_summary_typing_df, hide_index=True, use_container_width=True)
+
+        # 要約と同じ保存済みpendingを表示。新規実施候補の在籍ルールには接続しない。
+        pending_sub_daily = _summary_sub_pending.copy()
+
+        if pending_sub_daily.empty:
+            st.success("✅ サブ課題の確認漏れはありません")
+        else:
+            _student_name_for_sub_daily = dict(
+                zip(
+                    students["student_id"].astype(str).str.strip(),
+                    students["display_name"].fillna("").astype(str).str.strip(),
+                )
+            ) if not students.empty else {}
+            _sub_master_daily_df = load_sub_curricula()
+            _sub_items_daily_df = load_sub_curriculum_items()
+            _sub_name_for_daily = dict(
+                zip(
+                    _sub_master_daily_df["sub_id"].astype(str).str.strip(),
+                    _sub_master_daily_df["sub_name"].astype(str).str.strip(),
+                )
+            ) if not _sub_master_daily_df.empty else {}
+            _item_name_for_daily = dict(
+                zip(
+                    _sub_items_daily_df["item_id"].astype(str).str.strip(),
+                    _sub_items_daily_df["item_name"].astype(str).str.strip(),
+                )
+            ) if not _sub_items_daily_df.empty else {}
+
+            pending_sub_daily["_date_dt"] = pd.to_datetime(
+                pending_sub_daily["date"], errors="coerce"
             )
-        if _today_sub_pending_count:
-            st.warning(
-                f"⚠ サブ課題確認未（今日）："
-                f"{_today_sub_pending_count}件あります"
+            pending_sub_daily = pending_sub_daily.sort_values(
+                ["_date_dt", "student_id"],
+                na_position="last",
             )
 
-        with st.expander(
-            f"🧩 サブ課題確認未（{len(pending_sub_daily)}件）",
-            expanded=bool(_past_sub_pending_count),
-        ):
-            st.caption(
-                "実際に終わっている場合は「完了登録」、その日は取り組まなかった場合は「実施なし」で確認してください。"
-                if is_progress_input else "入力・更新は日常入力の進捗登録で行えます。"
+            _today_sub_pending_count = int(
+                pending_sub_daily["date"].eq(str(today)).sum()
+            )
+            _past_sub_pending_count = int(
+                (pending_sub_daily["date"] < str(today)).sum()
             )
 
-            for _idx, _row in pending_sub_daily.reset_index(drop=True).iterrows():
-                _d = str(_row.get("date", "")).strip()
-                _sid = str(_row.get("student_id", "")).strip()
-                _sub_id = str(_row.get("sub_id", "")).strip()
-                _item_id = str(_row.get("item_id", "")).strip()
-                _student_label = _student_name_for_sub_daily.get(_sid, f"{_sid} | （マスタ未登録）")
-                _sub_label = _sub_name_for_daily.get(_sub_id, _sub_id)
-                _item_label = _item_name_for_daily.get(_item_id, _item_id)
+            if _past_sub_pending_count:
+                st.error(
+                    f"🚨 サブ課題確認未（昨日以前）："
+                    f"{_past_sub_pending_count}件あります"
+                )
+            if _today_sub_pending_count:
+                st.warning(
+                    f"⚠ サブ課題確認未（今日）："
+                    f"{_today_sub_pending_count}件あります"
+                )
 
-                _sc1, _sc2, _sc3 = st.columns([5, 1.6, 1.6])
-                with _sc1:
-                    st.markdown(
-                        f"**{_d}｜{_student_label}**  \n"
-                        f"{_sub_label} / {_item_label}"
-                    )
-                if not is_progress_input:
-                    continue
-                with _sc2:
-                    if st.button(
-                        "✅ 完了登録",
-                        key=f"sub_daily_done_{_d}_{_sid}_{_idx}",
-                    ):
-                        _ok, _message = complete_and_confirm_sub_daily(
-                            _sid, _d
+            with st.expander(
+                f"🧩 サブ課題確認未（{len(pending_sub_daily)}件）",
+                expanded=bool(_past_sub_pending_count),
+            ):
+                st.caption(
+                    "実際に終わっている場合は「完了登録」、その日は取り組まなかった場合は「実施なし」で確認してください。"
+                )
+
+                for _idx, _row in pending_sub_daily.reset_index(drop=True).iterrows():
+                    _d = str(_row.get("date", "")).strip()
+                    _sid = str(_row.get("student_id", "")).strip()
+                    _sub_id = str(_row.get("sub_id", "")).strip()
+                    _item_id = str(_row.get("item_id", "")).strip()
+                    _student_label = _student_name_for_sub_daily.get(_sid, f"{_sid} | （マスタ未登録）")
+                    _sub_label = _sub_name_for_daily.get(_sub_id, _sub_id)
+                    _item_label = _item_name_for_daily.get(_item_id, _item_id)
+
+                    _sc1, _sc2, _sc3 = st.columns([5, 1.6, 1.6])
+                    with _sc1:
+                        st.markdown(
+                            f"**{_d}｜{_student_label}**  \n"
+                            f"{_sub_label} / {_item_label}"
                         )
-                        st.session_state["sub_daily_flash"] = _message
-                        st.session_state[
-                            "sub_daily_flash_is_error"
-                        ] = not _ok
-                        st.rerun()
-                with _sc3:
-                    _skip_label = (
-                        "今日は実施なし"
-                        if _d == str(today)
-                        else "実施なしで確認"
-                    )
-                    if st.button(
-                        _skip_label,
-                        key=f"sub_daily_skip_{_d}_{_sid}_{_idx}",
-                    ):
-                        _ok, _message = mark_sub_daily_skip(_sid, _d)
-                        st.session_state["sub_daily_flash"] = _message
-                        st.session_state[
-                            "sub_daily_flash_is_error"
-                        ] = not _ok
-                        st.rerun()
-
-    st.divider()
+                    with _sc2:
+                        if st.button(
+                            "✅ 完了登録",
+                            key=f"sub_daily_done_{_d}_{_sid}_{_idx}",
+                        ):
+                            _ok, _message = complete_and_confirm_sub_daily(
+                                _sid, _d
+                            )
+                            st.session_state["sub_daily_flash"] = _message
+                            st.session_state[
+                                "sub_daily_flash_is_error"
+                            ] = not _ok
+                            st.rerun()
+                    with _sc3:
+                        _skip_label = (
+                            "今日は実施なし"
+                            if _d == str(today)
+                            else "実施なしで確認"
+                        )
+                        if st.button(
+                            _skip_label,
+                            key=f"sub_daily_skip_{_d}_{_sid}_{_idx}",
+                        ):
+                            _ok, _message = mark_sub_daily_skip(_sid, _d)
+                            st.session_state["sub_daily_flash"] = _message
+                            st.session_state[
+                                "sub_daily_flash_is_error"
+                            ] = not _ok
+                            st.rerun()
 
     # =====================================================
 # 🧹整理候補
@@ -10782,8 +10772,6 @@ if page == "閲覧":
                             st.caption(f"📝 {memo}")
 
 
-            st.divider()
-
         # 全候補の優先順位判定が完了してから、空の場合も含めて置き換える。
         st.session_state["today_task_hint_map"] = {
             sid: hint for sid, hint in _today_task_hint_map.items() if sid in today_display_ids
@@ -11367,7 +11355,7 @@ if page == "閲覧":
                     st.caption("予定授業回数と授業実績回数が意図的に違う場合は問題ありません。未確認のズレがないかだけ確認してください。")
                 
                 
-                if pending_ids:
+                if is_attendance_input and pending_ids:
                     st.error(f"🚨 出欠未登録：{len(pending_ids)}件あります")
 
                 # 授業実績のある生徒だけ進捗を要求する（自習のみは不要）。
@@ -11382,12 +11370,13 @@ if page == "閲覧":
                 missing_count = len(missing_progress_ids)
                 unfinished_count = pending_count + missing_count
                 
-                if (not pending_ids) and (not missing_progress_ids):
-                    st.success("🎉 未完了タスクはありません")
-                else:
-                    st.info(
-                        f"未完了：{unfinished_count}件（出欠 {pending_count} / 要対応 {missing_count}）"
-                    )
+                if is_attendance_input:
+                    if (not pending_ids) and (not missing_progress_ids):
+                        st.success("🎉 未完了タスクはありません")
+                    else:
+                        st.info(
+                            f"未完了：{unfinished_count}件（出欠 {pending_count} / 要対応 {missing_count}）"
+                        )
 
                 pending_set = set(pending_ids)
                 missing_set = set(missing_progress_ids)
@@ -11412,18 +11401,17 @@ if page == "閲覧":
                     
                     today_view.drop(columns=["_pending_mark", "_missing_mark"], errors="ignore", inplace=True)
 
-                if missing_progress_ids:
+                if is_attendance_input and missing_progress_ids:
                     st.markdown("### ⚠ 最優先：進捗未登録")
                     st.warning(f"{len(missing_progress_ids)} 件あります")
 
-                    if is_daily_input:
-                        for sid in missing_progress_ids:
-                            nm = name_map.get(sid, "")
-                            label = f"{sid}｜{nm}" if nm else sid
-                            if st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}") and nm:
-                                st.session_state["pending_sidebar_student"] = nm
-                                st.session_state["pending_input_mode"] = "進捗登録"
-                                st.rerun()
+                    for sid in missing_progress_ids:
+                        nm = name_map.get(sid, "")
+                        label = f"{sid}｜{nm}" if nm else sid
+                        if st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}") and nm:
+                            st.session_state["pending_sidebar_student"] = nm
+                            st.session_state["pending_input_mode"] = "進捗登録"
+                            st.rerun()
                                 
                 if is_daily_input and daily_input_mode == "出席登録":
                     # d315:

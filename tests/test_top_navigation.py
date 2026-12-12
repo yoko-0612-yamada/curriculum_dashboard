@@ -85,13 +85,66 @@ class TopNavigationTests(unittest.TestCase):
                 warnings = [w.value for w in self.at.warning]
                 self.assertTrue(any('検定結果未登録' in value for value in warnings))
                 self.assertTrue(any('座席未登録' in value for value in warnings))
-                self.assertTrue(any('今日の未完了タスク' in value for value in warnings))
+                self.assertEqual(any('今日の未完了タスク' in value for value in warnings), label == '出席')
                 if label == '出席':
                     self.assertTrue(any('今日の座席：1コマ：席4' in c.value for c in self.at.caption))
                     self.assertTrue(any('今日やる予定' in w.value for w in self.at.success))
                     self.assertFalse(self.at.button(key=f'att_save_{today}_DEMO001').disabled)
                 else:
                     self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+
+    def test_shared_review_panels_only_render_on_attendance(self):
+        today = date.today()
+        past = today - timedelta(days=1)
+        self.f.write('monthly_schedule.csv', [
+            dict(student_id='DEMO001', date=str(day), slot='1', session_type='授業')
+            for day in (past, today)
+        ])
+        self.f.write('sub_daily_check.csv', [
+            dict(student_id='DEMO001', date=str(past), sub_id='SUB', item_id='ITEM', status='pending'),
+        ])
+        pd.DataFrame([
+            dict(feature=feature, pause_start=str(today), resume_date='')
+            for feature in ('subtask', 'typing')
+        ]).to_csv(self.f.data / 'feature_pause_periods.csv', index=False)
+
+        shared_text = (
+            '今日の在籍生徒数',
+            '最終確認｜今日の入力状況',
+            '今日の未完了タスク',
+            '未完了タスク（昨日以前）',
+            'サブ課題は一時停止中',
+            'サブ課題の保存済み履歴',
+            'タイピングは一時停止中',
+            'タイピングの保存済み履歴',
+            'サブ課題確認未（1件）',
+        )
+        for screen in ('出席', '進捗', '確認'):
+            with self.subTest(screen=screen):
+                self.nav(screen)
+                rendered = [w.value for group in (
+                    self.at.caption, self.at.markdown, self.at.warning,
+                    self.at.error, self.at.success, self.at.info,
+                ) for w in group]
+                rendered.extend(w.label for w in self.at.expander)
+                for label in shared_text:
+                    self.assertEqual(any(label in value for value in rendered), screen == '出席', label)
+                if screen == '進捗':
+                    self.assertEqual(self.at.radio(key='view_mode_trial').value, 'カリキュラム課題')
+                    self.assertFalse(self.at.selectbox(key='curr_state_DEMO001_DEMO_C01_DEMO_T01').disabled)
+                    heading = 'カリキュラム課題（進捗チェック）'
+                elif screen == '確認':
+                    self.at.radio(key='view_mode_trial').set_value('Scratch検定一覧').run()
+                    self.check()
+                    heading = 'Scratch検定一覧（生徒ごと）'
+                else:
+                    continue
+                main = list(self.at.main)
+                start = next(i for i, node in enumerate(main) if node.type == 'subheader' and heading in node.value)
+                self.assertFalse(any(
+                    node.type == 'divider' or (node.type == 'markdown' and node.value.strip() == '---')
+                    for node in main[:start]
+                ))
 
     def test_direct_screens_keep_invalid_enrollment_warning(self):
         self.f.write('students.csv', [

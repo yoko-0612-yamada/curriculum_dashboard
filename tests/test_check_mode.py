@@ -1,4 +1,4 @@
-"""Confirmation view keeps global safety information without daily input widgets."""
+"""Confirmation keeps relevant safeguards and sync without shared panels or input widgets."""
 from datetime import date,timedelta
 import unittest
 import pandas as pd
@@ -31,9 +31,12 @@ class CheckModeTests(unittest.TestCase):
     def summary(self):
         return next(m.value for m in self.at.markdown if '最終確認｜今日の入力状況' in m.value)
 
-    def test_check_hides_input_keeps_counts_alerts_sync_and_history(self):
-        self.run_view();before=self.summary();self.check()
-        self.assertEqual(self.summary(),before)
+    def test_check_hides_daily_displays_keeps_alerts_and_sync(self):
+        self.run_view()
+        before = self.summary()
+        self.f.write('sub_daily_check.csv', [])
+        self.check()
+        self.assertFalse(any('最終確認｜今日の入力状況' in w.value for w in self.at.markdown))
         self.assertEqual(self.at.session_state['audit_hint_ids'],[])
         self.assertEqual(dict(self.at.session_state['today_task_hint_map']),{})
         self.assertEqual(dict(self.at.session_state['today_sub_hint_map']),{})
@@ -43,10 +46,13 @@ class CheckModeTests(unittest.TestCase):
             self.assertFalse([w.key for w in getattr(self.at,kind) if str(w.key).startswith(prefixes)])
         self.assertFalse(any(b.label in ['✅ 完了して次へ','💾 保存（カリキュラム課題）','💾 保存（検定課題）'] for b in self.at.button))
         self.assertTrue(any('検定結果未登録' in w.value for w in self.at.warning))
-        self.assertTrue(any('サブ課題確認未' in w.value for w in self.at.warning))
-        self.assertTrue(any('未完了タスク（昨日以前）' in w.value for w in self.at.error))
-        self.assertTrue(any('タイピングの保存済み履歴' in w.label for w in self.at.expander))
+        self.assertFalse(any('サブ課題確認未' in w.value for w in self.at.warning))
+        self.assertFalse(any('未完了タスク（昨日以前）' in w.value for w in self.at.error))
+        self.assertFalse(any('タイピングの保存済み履歴' in w.label for w in self.at.expander))
         self.assertEqual(set(pd.read_csv(self.f.data/'sub_daily_check.csv').student_id),{'A','B'})
+        self.at.button(key='app_nav_出席').click().run()
+        self.assertFalse(self.at.exception)
+        self.assertEqual(self.summary(), before)
 
     def test_return_daily_modes_and_progress_save(self):
         self.run_view()

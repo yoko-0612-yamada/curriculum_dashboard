@@ -1,6 +1,7 @@
 """Saved sub-task pending rows are history, not new enrollment candidates."""
 import datetime as dt
 import unittest
+import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 
@@ -26,8 +27,9 @@ class SubPendingHistoryTests(unittest.TestCase):
         before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in f.data.glob('*.csv')}
         at = AppTest.from_file(str(f.app), default_timeout=40)
         at.session_state['auth_ok'] = True
-        at.session_state['daily_input_mode'] = '進捗登録'
         at.run()
+        self.assertFalse(at.exception)
+        at.button(key='app_nav_出席').click().run()
         self.assertFalse(at.exception)
         summary = next(m.value for m in at.markdown if '最終確認｜今日の入力状況' in m.value)
         self.assertIn('サブ 4 /', summary)
@@ -41,4 +43,22 @@ class SubPendingHistoryTests(unittest.TestCase):
         self.assertTrue(any('MISSING | （マスタ未登録）' in m.value for m in at.markdown))
         at.checkbox(key='include_inactive').check().run()
         self.assertEqual(len([b for b in at.button if str(b.key).startswith('sub_daily_done_')]), 9)
+        for screen in ('進捗', '確認'):
+            at.button(key=f'app_nav_{screen}').click().run()
+            self.assertFalse(at.exception)
+            self.assertFalse(any(str(b.key).startswith(('sub_daily_done_', 'sub_daily_skip_')) for b in at.button))
+            self.assertFalse(any('サブ課題確認未（' in e.label for e in at.expander))
         self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before}, before)
+
+        # A past, saved ID absent from the master remains actionable from attendance.
+        at.button(key='app_nav_出席').click().run()
+        past = str(today - dt.timedelta(days=1))
+        skip = next(b for b in at.button if str(b.key).startswith(f'sub_daily_skip_{past}_MISSING_'))
+        skip.click().run()
+        self.assertFalse(at.exception)
+        saved = pd.read_csv(f.data/'sub_daily_check.csv', dtype=str).fillna('')
+        changed = saved['date'].eq(past) & saved['student_id'].eq('MISSING')
+        self.assertEqual(saved.loc[changed, 'status'].tolist(), ['skip'])
+        self.assertEqual(saved.loc[~changed, 'status'].str.strip().eq('pending').sum(), 8)
+        self.assertFalse(any(str(b.key).startswith(f'sub_daily_skip_{past}_MISSING_') for b in at.button))
+        self.assertTrue(any(e.label == '🧩 サブ課題確認未（8件）' for e in at.expander))

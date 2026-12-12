@@ -39,7 +39,9 @@ class RequirementUiTests(unittest.TestCase):
         protected={p:(p.read_bytes(),p.stat().st_mtime_ns) for p in [f.data/n for n in ['attendance_log.csv','curriculum_progress.csv','kentei_progress.csv','progress_skip_ok.csv','monthly_schedule.csv']]}
         # Observe local results in the isolated app, without changing their logic.
         src=f.app.read_text().replace('    overdue_df = pd.DataFrame(overdue_rows)',
-            '    st.session_state["audit_unfinished"] = (today_rows, overdue_rows)\n    overdue_df = pd.DataFrame(overdue_rows)',1)
+            '    st.session_state["audit_unfinished"] = (today_rows, overdue_rows)\n'
+            '    st.session_state["audit_summary"] = _summary_message\n'
+            '    overdue_df = pd.DataFrame(overdue_rows)',1)
         src=src.replace('                pending_count = len(pending_ids)',
             '                st.session_state["audit_missing"] = missing_progress_ids\n                pending_count = len(pending_ids)',1)
         src=src.replace('        # 次に見る候補',
@@ -52,7 +54,7 @@ class RequirementUiTests(unittest.TestCase):
 
     def assert_consistent(self,at,expected,past,today):
         at.run();self.assertFalse(at.exception,[e.message for e in at.exception])
-        summary=next(m.value for m in at.markdown if '最終確認｜今日の入力状況' in m.value)
+        summary=at.session_state['audit_summary']
         self.assertIn(f'進捗 {len(expected)} /',summary)
         self.assertEqual(set(at.session_state['audit_missing']),expected)
         self.assertEqual({r['student_id'] for r in at.session_state['audit_status'] if not r['進捗完了']},expected)

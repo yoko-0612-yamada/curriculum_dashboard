@@ -68,9 +68,10 @@ class SubDisplayUiTests(unittest.TestCase):
             self.assertFalse(at.exception)
             # Daily: summary before sync + cards after sync. No reuse across sync.
             self.assertEqual(counts, dict(zip(names, [1, 2])))
-            self.assertEqual(sum(str(b.key).startswith('sub_daily_done_') for b in at.button), 0)  # 出席は確認情報のみ
+            self.assertEqual(sum(str(b.key).startswith('sub_daily_done_') for b in at.button), int(status == 'pending'))
         pd.DataFrame([dict(feature='subtask', pause_start=day, resume_date='')]).to_csv(f.data/'feature_pause_periods.csv', index=False)
         counts = dict.fromkeys(names, 0)
         with patch.object(pd, 'read_csv', read): at.run()
         self.assertFalse(at.exception)
         self.assertEqual(counts, dict(zip(names, [0, 1])))
+        self.assertFalse(any(str(b.key).startswith('sub_daily_done_') for b in at.button))

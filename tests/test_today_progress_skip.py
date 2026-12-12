@@ -9,6 +9,15 @@ class TodayProgressSkipTests(unittest.TestCase):
         self.f = fixtures.SeparateInputScreensTests()
         self.f.setUp()
         self.addCleanup(self.f.doCleanups)
+        app = self.f.f.app
+        source = app.read_text()
+        marker = '    overdue_df = pd.DataFrame(overdue_rows)'
+        self.assertIn(marker, source)
+        app.write_text(source.replace(
+            marker,
+            '    st.session_state["audit_progress_pending"] = _summary_prog_pending\n' + marker,
+            1,
+        ))
         self.f.at.session_state['daily_input_mode'] = '進捗登録'
         self.key = f'today_no_progress_{self.f.day}_{self.f.sid}'
         self.cancel = f'today_no_progress_cancel_{self.f.day}_{self.f.sid}'
@@ -19,7 +28,8 @@ class TodayProgressSkipTests(unittest.TestCase):
         self.f.run_view()
 
     def progress_count(self, n):
-        self.assertTrue(any(f'進捗 {n} /' in x.value for x in self.f.at.markdown))
+        self.assertEqual(self.f.at.session_state['audit_progress_pending'], n)
+        self.assertFalse(any('最終確認｜今日の入力状況' in x.value for x in self.f.at.markdown))
 
     def test_register_cancel_and_keep_other_records(self):
         other = [dict(date=str(date.today()-timedelta(days=1)),student_id=self.f.sid,note='past'),

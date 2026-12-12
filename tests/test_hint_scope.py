@@ -1,4 +1,4 @@
-"""Progress-mode detail hints only; global warnings and sync remain global."""
+"""Progress-mode detail hints, shared attendance warnings, and cross-screen sync."""
 from datetime import date, timedelta
 import unittest
 import pandas as pd
@@ -57,13 +57,17 @@ class HintScopeTests(unittest.TestCase):
         daily=pd.read_csv(self.f.data/'sub_daily_check.csv')
         self.assertEqual(set(daily.student_id),{'A','B'})
         self.assertTrue(daily.status.eq('pending').all())
-        self.assertTrue(any('サブ課題' in w.value and '2件' in w.value for w in self.at.warning))
+        self.assertTrue(any('本日：⚠ サブ課題確認未' in w.value for w in self.at.warning))
+        self.assertFalse(any('サブ課題確認未（今日）' in w.value for w in self.at.warning))
         self.assertEqual({b.key for b in self.at.button if str(b.key).startswith('typing_done_')},{f'typing_done_{self.day}_A'})
         self.assertEqual(self.at.session_state['audit_hint_ids'],['A'])
-        # No selection must not clear the shared pending records or suppress warnings.
+        # No selection must not clear the shared pending records.
         self.at.selectbox(key='sidebar_student').set_value('（全員）').run()
         self.assertEqual(dict(self.at.session_state['today_sub_hint_map']),{})
         self.assertEqual(set(pd.read_csv(self.f.data/'sub_daily_check.csv').student_id),{'A','B'})
+        self.at.button(key='app_nav_出席').click().run()
+        self.assertFalse(self.at.exception)
+        self.assertTrue(any('サブ課題確認未（今日）：2件' in w.value for w in self.at.warning))
 
     def test_multiple_slots_keep_priority_and_attendance_jump(self):
         for kinds in [('自習','授業'),('授業','自習')]:

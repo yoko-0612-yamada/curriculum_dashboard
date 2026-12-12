@@ -24,18 +24,26 @@ class TypingScopeTests(unittest.TestCase):
         return {str(b.key) for b in self.at.button if str(b.key).startswith('typing_')}
 
     def summary(self):
-        return next(m.value for m in self.at.markdown if '最終確認｜今日の入力状況' in m.value)
+        return next((m.value for m in self.at.markdown if '最終確認｜今日の入力状況' in m.value), None)
 
     def select(self, sid):
         self.at.selectbox(key='sidebar_student').set_value(sid).run(); self.assertFalse(self.at.exception)
 
     def test_scope_counts_and_attendance_mode(self):
-        self.run_view(); baseline = self.summary()
+        self.run_view()
+        self.assertIsNone(self.summary())
         self.assertFalse(self.buttons())
+        self.at.button(key='app_nav_出席').click().run()
+        self.assertFalse(self.at.exception)
+        baseline = self.summary()
+        self.assertIsNotNone(baseline)
+        self.at.button(key='app_nav_進捗').click().run()
+        self.assertFalse(self.at.exception)
         for sid in ['A','B']:
             self.select(sid)
             self.assertEqual(self.buttons(), {f'typing_done_{self.today}_{sid}',f'typing_skip_{self.today}_{sid}',f'typing_past_done_{self.past}_{sid}',f'typing_past_skip_{self.past}_{sid}'})
-            self.assertEqual(self.summary(), baseline)
+            self.assertIsNone(self.summary())
+            self.assertTrue(any('タイピング未完了：2件' in e.value for e in self.at.error))
         self.select('C'); self.assertFalse(self.buttons())
         self.assertTrue(any('今日のタイピングチェック対象ではありません' in c.value for c in self.at.caption))
         self.at.button(key='app_nav_出席').click().run()
@@ -65,6 +73,9 @@ class TypingScopeTests(unittest.TestCase):
         # A history-only ID remains in the global saved-history table.
         self.f.write('typing_log.csv',[dict(student_id='ORPHAN',date=self.past,status='skip')])
         self.run_view()
+        self.assertFalse(any(e.label == 'タイピングの保存済み履歴' for e in self.at.expander))
+        self.at.button(key='app_nav_出席').click().run()
+        self.assertFalse(self.at.exception)
         self.assertTrue(any('student_id' in w.value.columns and 'ORPHAN' in w.value.student_id.astype(str).tolist() for w in self.at.dataframe))
 
     def test_pause_and_read_failure_keep_data(self):
@@ -74,7 +85,12 @@ class TypingScopeTests(unittest.TestCase):
         self.run_view();self.select('A')
         self.assertFalse(self.buttons())
         self.assertEqual(before,(path.read_bytes(),path.stat().st_mtime_ns))
+        self.assertFalse(any('タイピングは一時停止中' in i.value for i in self.at.info))
+        self.at.button(key='app_nav_出席').click().run()
+        self.assertFalse(self.at.exception)
         self.assertTrue(any('タイピングは一時停止中' in i.value for i in self.at.info))
+        self.at.button(key='app_nav_進捗').click().run()
+        self.assertFalse(self.at.exception)
         (self.f.data/'feature_pause_periods.csv').unlink()
         path.write_text('date,student_id\n"broken')
         before=(path.read_bytes(),path.stat().st_mtime_ns)

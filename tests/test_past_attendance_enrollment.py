@@ -72,3 +72,12 @@ class PastEnrollmentUiTests(unittest.TestCase):
         self.assertEqual(written.loc[written.student_id=='IN','date'].tolist(),[str(past)])
         self.assertEqual(written.loc[written.student_id=='SAVED','memo'].tolist(),['保持'])
         self.assertNotIn('OUT',set(written.student_id))
+
+        # The overdue progress confirmation stays with the attendance review.
+        skip = next(b for b in at.button if str(b.key).startswith(f'overdue_no_progress_{past}_SAVED_'))
+        self.assertFalse(skip.disabled)
+        skip.click().run()
+        self.assertFalse(at.exception)
+        saved = pd.read_csv(f.data/'progress_skip_ok.csv', dtype=str)
+        self.assertEqual(saved[['student_id', 'date']].values.tolist(), [['SAVED', str(past)]])
+        self.assertFalse(any(str(b.key).startswith(f'overdue_no_progress_{past}_SAVED_') for b in at.button))
