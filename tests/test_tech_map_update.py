@@ -331,10 +331,10 @@ class CourseCompletionMapUiTests(TestCase):
         from streamlit.testing.v1 import AppTest
         app = AppTest.from_file(str(self.f.app), default_timeout=40)
         app.session_state['auth_ok'] = True
-        app.session_state['override_done_lock'] = True
         app.session_state['sidebar_student'] = '架空生徒A'
         app.run()
-        return self.check(app.button(key='app_nav_進捗').click().run())
+        self.check(app.button(key='app_nav_進捗').click().run())
+        return self.check(app.sidebar.checkbox(key='override_done_lock').check().run())
 
     def check(self, app):
         self.assertFalse(app.exception, [error.message for error in app.exception])

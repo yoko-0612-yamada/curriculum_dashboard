@@ -759,13 +759,6 @@ for _navigation_key in ("sidebar_student", "monthly_schedule_year", "monthly_sch
     if _navigation_key in st.session_state:
         st.session_state[_navigation_key] = st.session_state[_navigation_key]
 
-# ロック解除フラグ（未定義で落ちるのを防ぐ）
-st.session_state.setdefault("override_passed_lock", False)
-st.session_state.setdefault("override_done_lock", False)
-
-override_passed_lock = st.session_state["override_passed_lock"]
-override_done_lock = st.session_state["override_done_lock"]
-
 # サイドバーの画面切替を指で押しやすくする。
 st.markdown(
     """
@@ -8281,51 +8274,6 @@ if page == "閲覧":
 
 
 
-    grade_list = sorted(
-        [
-            str(g).strip()
-            for g in students_for_filter.get("grade", pd.Series(dtype=str)).fillna("").astype(str)
-            if str(g).strip()
-        ]
-    )
-
-
-    curriculum_list = sorted(
-        [
-            str(c).strip()
-            for c in log_all.get("curriculum", pd.Series(dtype=str)).fillna("").astype(str)
-            if str(c).strip()
-        ]
-    )
-
-
-    status_list = sorted(
-        list(
-            {
-                str(s).strip().lower()
-                for s in log_all.get("status", pd.Series(dtype=str)).fillna("").astype(str)
-                if str(s).strip()
-            }
-        )
-    )
-
-
-    # =========================
-    # フィルタ活性条件
-    # =========================
-    current_student = st.session_state.get("sidebar_student", "（全員）")
-    is_single_student = current_student != "（全員）"
-
-
-    # 「閲覧」ではログ表示系は使える
-    is_log_view = True
-
-
-    # =========================
-    # 対象
-    # =========================
-    st.sidebar.markdown("### 対象")
-
     if "pending_sidebar_student" in st.session_state:
         st.session_state["sidebar_student"] = st.session_state.pop("pending_sidebar_student")
 
@@ -8352,29 +8300,6 @@ if page == "閲覧":
     
     selected_student_raw = selected_student
 
-    selected_grade = st.sidebar.selectbox(
-        "学年",
-        ["（全て）"] + grade_list,
-        key="sidebar_grade",
-        disabled=is_single_student,
-    )
-    if is_single_student:
-        st.sidebar.caption("※ 生徒を選択中のため、学年フィルタは無効です")
-
-
-    # =========================
-    # 表示
-    # =========================
-    st.sidebar.markdown("### 表示")
-
-
-    show_today_only = st.sidebar.checkbox(
-        "表示を今日の生徒だけにする",
-        value=False,
-        key="today_only",
-    )
-
-
     include_inactive = st.sidebar.checkbox(
         "生徒候補に退会済みも含める",
         value=include_inactive,
@@ -8383,63 +8308,83 @@ if page == "閲覧":
     )
     if not include_inactive:
         st.sidebar.caption("通常候補は今日の在籍者です。退会・入会前・要確認の生徒は上のチェックで表示できます。")
-    
-    selected_curriculum = st.sidebar.selectbox(
-        "カリキュラム（ログ表示）",
-        ["（全て）"] + curriculum_list,
-        key="sidebar_curriculum",
-    )
 
-
-    selected_status = st.sidebar.selectbox(
-        "状態（詳細表示用）",
-        ["（全て）"] + status_list,
-        key="sidebar_status",
-    )
-
-    # =========================
-    # 編集ロック解除
-    # =========================
-    if is_attendance_input:
-        # 入力解除の選択も保持するが、出席画面には課題編集用widgetを作らない。
-        for _lock_key in ("override_passed_lock", "override_done_lock"):
-            st.session_state[_lock_key] = st.session_state.get(_lock_key, False)
-    else:
-        st.sidebar.markdown("### 編集ロック解除")
-        override_passed_lock = st.sidebar.checkbox(
-            "⚠ 合格済み検定課題を編集する（通常はOFF）",
-            key="override_passed_lock"
+    # 確認の表示内容ごとに、一覧が実際に使う条件を有効にする。
+    log_filter_views = ("生徒別（done）", "詳細（最新状態）")
+    daily_filter_views = ("Scratch検定一覧", "生徒ごと一覧", *log_filter_views)
+    selected_grade = selected_curriculum = selected_status = "（全て）"
+    show_today_only = False
+    if sidebar_view_mode in daily_filter_views:
+        show_today_only = st.sidebar.checkbox(
+            "表示を今日の生徒だけにする",
+            key="today_only",
+            help="今日の有効な予定（取消済みを除く）がある生徒に絞ります。",
         )
+        is_single_student = selected_student != "（全員）"
+        grades = students_for_filter.get("grade", pd.Series(dtype=str)).fillna("").astype(str).str.strip()
+        with st.sidebar.expander("詳細な絞り込み"):
+            if is_single_student:
+                st.session_state.pop("sidebar_grade", None)
+            selected_grade = st.selectbox(
+                "学年",
+                ["（全て）"] + sorted(set(grades) - {""}),
+                key="sidebar_grade",
+                disabled=is_single_student,
+            )
+            if is_single_student:
+                st.caption("生徒を個別に選択中のため、学年の絞り込みは解除されます。")
+            if sidebar_view_mode in log_filter_views:
+                curricula = log_all.get("curriculum", pd.Series(dtype=str)).fillna("").astype(str).str.strip()
+                selected_curriculum = st.selectbox(
+                    "カリキュラム（ログ表示）",
+                    ["（全て）"] + sorted(set(curricula) - {""}),
+                    key="sidebar_curriculum",
+                )
+            if sidebar_view_mode == "詳細（最新状態）":
+                statuses = norm_lower(log_all.get("status", pd.Series(dtype=str)))
+                selected_status = st.selectbox(
+                    "状態（詳細表示用）",
+                    ["（全て）"] + sorted(set(statuses) - {""}),
+                    key="sidebar_status",
+                )
 
+        active_detail_filters = [
+            f"{label}＝{value}"
+            for label, value in (
+                ("学年", selected_grade),
+                ("カリキュラム", selected_curriculum),
+                ("状態", selected_status),
+            )
+            if value != "（全て）"
+        ]
+        if active_detail_filters:
+            def clear_check_detail_filters():
+                for key in ("sidebar_grade", "sidebar_curriculum", "sidebar_status"):
+                    if key in st.session_state:
+                        st.session_state[key] = "（全て）"
 
+            st.sidebar.caption("適用中の詳細条件｜" + " / ".join(active_detail_filters))
+            st.sidebar.button(
+                "詳細な絞り込みを解除",
+                key="clear_check_detail_filters",
+                on_click=clear_check_detail_filters,
+            )
+
+    override_done_lock = False
+    if is_progress_input:
+        st.sidebar.markdown("### 編集ロック解除")
+        st.sidebar.checkbox(
+            "⚠ 合格済み検定課題を編集する（通常はOFF）",
+            key="override_passed_lock",
+        )
         override_done_lock = st.sidebar.checkbox(
             "⚠ 完了済み課題を編集する（通常はOFF）",
-            key="override_done_lock"
+            key="override_done_lock",
         )
-
         st.sidebar.caption("※ 合格済み/完了済みの編集を一時的に許可したい時だけONにしてください")
-    # =========================================================
-    # Apply filters (logs)
-    # =========================================================
-    filtered_done = log_done.copy()
-    if selected_grade != "（全て）":
-        filtered_done = filtered_done[filtered_done["grade"] == selected_grade]
-    if selected_student != "（全員）":
-        filtered_done = filtered_done[filtered_done["display_name"] == selected_student_raw]
-    if selected_curriculum != "（全て）":
-        filtered_done = filtered_done[filtered_done["curriculum"] == selected_curriculum]
-
-
-    filtered_all = log_all.copy()
-    if selected_grade != "（全て）":
-        filtered_all = filtered_all[filtered_all["grade"] == selected_grade]
-    if selected_student != "（全員）":
-        filtered_all = filtered_all[filtered_all["display_name"] == selected_student_raw]
-    if selected_curriculum != "（全て）":
-        filtered_all = filtered_all[filtered_all["curriculum"] == selected_curriculum]
-    if selected_status != "（全て）":
-        filtered_all = filtered_all[norm_lower(filtered_all["status"]) == selected_status]
-
+    else:
+        st.session_state.pop("override_passed_lock", None)
+        st.session_state.pop("override_done_lock", None)
 
     # =========================================================
     # Top metrics
@@ -9940,6 +9885,10 @@ if page == "閲覧":
                 ).fillna(False)
 
         today_view = today_view.loc[~_cancel_mask_today].copy()
+
+    check_today_student_ids = set()
+    if show_today_only and not today_view.empty:
+        check_today_student_ids = set(today_view["student_id"].fillna("").astype(str).str.strip()) - {""}
 
     # 表示対象だけを日付で判定。today_viewは出席・座席等との共有データなので変更しない。
     today_display_ids = set()
@@ -15471,7 +15420,7 @@ if page == "閲覧":
 
             if show_today_only:
                 scratch_view = scratch_view[
-                    scratch_view["student_id"].astype(str).isin(today_ids)
+                    scratch_view["student_id"].astype(str).str.strip().isin(check_today_student_ids)
                 ]
 
 
@@ -15606,7 +15555,7 @@ if page == "閲覧":
         if selected_student != "（全員）":
             summary = summary[summary["display_name"] == selected_student_raw]
         if show_today_only:
-            summary = summary[summary["student_id"].astype(str).isin(today_ids)]
+            summary = summary[summary["student_id"].astype(str).str.strip().isin(check_today_student_ids)]
         show_cols = ["grade", "display_name", "状態", "状態確認", "number_of_times", "scratch_best", "best_score", "done_total"]
         summary_show = summary.sort_values(by=["join_date", "display_name"], na_position="last")[show_cols]
         st.dataframe(summary_show, use_container_width=True, hide_index=True)
@@ -15625,10 +15574,16 @@ if page == "閲覧":
         )
 
         cols = ["date", "grade", "display_name", "curriculum", "item", "note"]
-        cols = [c for c in cols if c in filtered_done.columns]
-        done_view = filtered_done.copy()
+        cols = [c for c in cols if c in log_done.columns]
+        done_view = log_done.copy()
+        if selected_grade != "（全て）":
+            done_view = done_view[done_view["grade"] == selected_grade]
+        if selected_student != "（全員）":
+            done_view = done_view[done_view["display_name"] == selected_student_raw]
+        if selected_curriculum != "（全て）":
+            done_view = done_view[done_view["curriculum"] == selected_curriculum]
         if show_today_only and "student_id" in done_view.columns:
-            done_view = done_view[done_view["student_id"].astype(str).str.strip().isin(today_student_ids)].copy()
+            done_view = done_view[done_view["student_id"].astype(str).str.strip().isin(check_today_student_ids)].copy()
 
 
 
@@ -15665,7 +15620,7 @@ if page == "閲覧":
         cols = [c for c in cols if c in latest_filtered.columns]
         latest_view = latest_filtered.copy()
         if show_today_only and "student_id" in latest_view.columns:
-            latest_view = latest_view[latest_view["student_id"].astype(str).str.strip().isin(today_student_ids)].copy()
+            latest_view = latest_view[latest_view["student_id"].astype(str).str.strip().isin(check_today_student_ids)].copy()
 
 
 
@@ -15678,24 +15633,8 @@ if page == "閲覧":
         st.caption("※ 同じ項目が複数回ログにあっても、最後の状態だけ表示します。")
 
 elif page == "管理（入力）":
-    # 管理画面中は、左サイドバーの閲覧フィルタを無効化
-    st.sidebar.header("管理")
-    admin_include_inactive = st.sidebar.checkbox(
-        "生徒候補に退会済みも含める",
-        value=False,
-        key="admin_include_inactive",
-    )
-    admin_map_candidate_mask = None if admin_include_inactive else admin_student_candidate_mask
-    admin_students_for_pick = students.copy()
-    if not admin_include_inactive:
-        admin_students_for_pick = admin_students_for_pick[student_legacy_active_mask(admin_students_for_pick)].copy()
-
-    override_passed_lock = st.session_state.get("override_passed_lock", False)  # (v6.5.5) 2重生成防止
-
-    # NOTE: 閲覧側の sidebar checkbox(key="override_done_lock") とは別keyで表示する。
-    # widget key を後から直接書き換えると StreamlitAPIException になるため、
-    # 管理画面内のみで使用（カリキュラム管理用）
-    
+    st.session_state.pop("override_passed_lock", None)
+    st.session_state.pop("override_done_lock", None)
     st.caption("管理（入力）")
     st.caption("CSVを直接編集せずに、ここから追記・更新します。")
 
@@ -15752,6 +15691,19 @@ elif page == "管理（入力）":
     if admin_section != "🗓️ 月スケジュール":
         st.session_state.pop("direct_seat_view", None)
         render_app_navigation(None)
+        st.sidebar.header("管理")
+        admin_include_inactive = st.sidebar.checkbox(
+            "生徒候補に退会済みも含める",
+            value=False,
+            key="admin_include_inactive",
+        )
+        admin_map_candidate_mask = None if admin_include_inactive else admin_student_candidate_mask
+        admin_students_for_pick = students.copy()
+        if not admin_include_inactive:
+            admin_students_for_pick = admin_students_for_pick[student_legacy_active_mask(admin_students_for_pick)].copy()
+    elif "admin_include_inactive" in st.session_state:
+        # 月スケジュールでは使わないが、元の管理メニューへ戻るときの設定は保持する。
+        st.session_state.admin_include_inactive = st.session_state.admin_include_inactive
 
     if admin_section == "🏅 検定MAP":
         from certification_map_ui import render as render_certification_map
