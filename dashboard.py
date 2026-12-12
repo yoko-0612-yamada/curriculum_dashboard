@@ -469,7 +469,7 @@ def render_fixed_save_bar(
                 )
 
         st.markdown(
-            "<div style='height:110px;'></div>",
+            "<div style='height:var(--fixed-save-space, 110px);'></div>",
             unsafe_allow_html=True,
         )
     else:
@@ -700,11 +700,54 @@ def navigate_app(destination):
 
 def render_app_navigation(current):
     # 上部に確保した領域へ、各画面の選択確定後に描画する。
-    with app_navigation_container.container(key="app_navigation"):
-        st.markdown("""<style>
+    with app_navigation_container:
+        st.html("""
+        <style>
+        [data-testid="stLayoutWrapper"]:has(> .st-key-app_navigation) {
+            position: sticky;
+            /* Streamlit 1.63 のヘッダーの下で、ラッパーごと固定する。 */
+            top: 3.75rem;
+            z-index: 90;
+        }
+        .st-key-app_navigation {
+            background-color: Canvas;
+            padding-block: 0.25rem;
+            container-type: inline-size;
+        }
+        .st-key-app_navigation [data-testid="stHorizontalBlock"] {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        @container (min-width: 30rem) {
+            .st-key-app_navigation [data-testid="stHorizontalBlock"] {
+                grid-template-columns: repeat(5, minmax(0, 1fr));
+            }
+        }
+        .st-key-app_navigation [data-testid="stColumn"] {
+            width: 100%;
+            min-width: 0;
+        }
         .st-key-app_navigation button { min-height: 44px; padding: 6px 8px; }
-        .st-key-app_navigation button p { font-size: 16px; }
-        </style>""", unsafe_allow_html=True)
+        .st-key-app_navigation button p { font-size: 16px; overflow-wrap: anywhere; }
+
+        @media (max-width: 40rem) {
+            .stMain { --fixed-save-space: 12rem; }
+            /* 狭幅では固定保存バーを2列にし、本文末尾の操作も表示できるようにする。 */
+            [data-testid="stVerticalBlock"][class*="_fixed_save_bar"] [data-testid="stHorizontalBlock"] {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 0.5rem;
+            }
+            [data-testid="stVerticalBlock"][class*="_fixed_save_bar"] [data-testid="stColumn"] {
+                width: 100%;
+                min-width: 0;
+            }
+            [data-testid="stVerticalBlock"][class*="_fixed_save_bar"] [data-testid="stColumn"]:first-child {
+                grid-column: 1 / -1;
+            }
+        }
+        </style>
+        """)
         for column, label in zip(st.columns(5, gap="small"), ("出席", "進捗", "座席", "カレンダー", "確認")):
             column.button(label, key=f"app_nav_{label}", width="stretch",
                           type="primary" if current == label else "secondary",
@@ -847,7 +890,7 @@ def require_login() -> None:
 require_login()
 
 # 認証後のみ表示。選択確定後の描画でも画面上部の位置を維持する。
-app_navigation_container = st.empty()
+app_navigation_container = st.container(key="app_navigation")
 
 # =========================================================
 # Paths
@@ -24208,7 +24251,7 @@ elif page == "管理（入力）":
 
                 # 固定バーで最下部が隠れないための余白
                 st.markdown(
-                    "<div style='height:110px;'></div>",
+                    "<div style='height:var(--fixed-save-space, 110px);'></div>",
                     unsafe_allow_html=True,
                 )
 
