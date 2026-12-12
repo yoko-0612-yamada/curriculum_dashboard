@@ -27,6 +27,10 @@ class TopNavigationTests(unittest.TestCase):
         if label in ('出席', '進捗', '確認'):
             self.assertFalse({'view_mode_group', 'daily_input_mode'} & {r.key for r in self.at.radio})
 
+    def missing_seat_tables(self):
+        frames = [table.value for table in self.at.dataframe]
+        return [frame for frame in frames if list(frame.columns) == ['コマ', '生徒', '状態']]
+
     def test_viewer_routes_sidebar_and_progress_draft(self):
         self.nav('進捗')
         self.assertEqual(self.at.radio(key='page_widget').value, '閲覧')
@@ -65,9 +69,12 @@ class TopNavigationTests(unittest.TestCase):
             dict(date=today, student_id=sid, slot='1', session_type='授業')
             for sid in ('DEMO001', 'DEMO002')
         ])
-        self.f.write('seat_assignments.csv', [
+        seats = [
             dict(date=today, student_id='DEMO001', slot='1', seat_no='4'),
-        ])
+            dict(date=today, student_id='DEMO002', slot='2', seat_no='3'),
+            dict(date=str(date.today() - timedelta(days=1)), student_id='DEMO002', slot='1', seat_no='3'),
+        ]
+        self.f.write('seat_assignments.csv', seats)
         self.f.write('kentei_exam_schedule.csv', [
             dict(student_id='DEMO002', grade='4', exam_date=today, note='テスト検定明細'),
         ])
@@ -84,14 +91,24 @@ class TopNavigationTests(unittest.TestCase):
                 self.assertFalse(any('テスト検定明細' in table.value.to_string() for table in self.at.dataframe))
                 warnings = [w.value for w in self.at.warning]
                 self.assertTrue(any('検定結果未登録' in value for value in warnings))
-                self.assertTrue(any('座席未登録' in value for value in warnings))
+                seat_warnings = [value.removeprefix('⚠ ') for value in warnings if '座席未登録' in value]
+                self.assertEqual(seat_warnings, ['座席未登録の予定が 1 件あります。'] if label == '出席' else [])
+                seat_tables = self.missing_seat_tables()
+                self.assertEqual(len(seat_tables), int(label == '出席'))
                 self.assertEqual(any('今日の未完了タスク' in value for value in warnings), label == '出席')
                 if label == '出席':
+                    self.assertEqual(seat_tables[0]['コマ'].tolist(), ['1'])
+                    self.assertIn('テスト生徒02（架空）', seat_tables[0]['生徒'].iloc[0])
                     self.assertTrue(any('今日の座席：1コマ：席4' in c.value for c in self.at.caption))
                     self.assertTrue(any('今日やる予定' in w.value for w in self.at.success))
                     self.assertFalse(self.at.button(key=f'att_save_{today}_DEMO001').disabled)
                 else:
                     self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+
+        self.f.write('seat_assignments.csv', [*seats, dict(date=today, student_id='DEMO002', slot='1', seat_no='3')])
+        self.nav('出席')
+        self.assertFalse(any('座席未登録' in warning.value for warning in self.at.warning))
+        self.assertEqual(self.missing_seat_tables(), [])
 
     def test_shared_review_panels_only_render_on_attendance(self):
         today = date.today()
@@ -201,25 +218,59 @@ class TopNavigationTests(unittest.TestCase):
     def test_direct_attendance_can_restore_today_and_correct_a_past_plan(self):
         today = date.today()
         past = today - timedelta(days=1)
+        future = today + timedelta(days=1)
         self.f.write('monthly_schedule.csv', [
             dict(date=d.isoformat(), student_id='DEMO001', slot='1', session_type='授業')
             for d in (today, past)
         ])
         self.f.write('schedule_overrides.csv', [
             dict(date=today.isoformat(), student_id='DEMO001', slot='1', action='キャンセル'),
+            dict(date=future.isoformat(), student_id='DEMO001', slot='2', action='キャンセル', note='別日の取消'),
         ])
         self.f.write('attendance_log.csv', [
             dict(date=today.isoformat(), student_id='DEMO001', kind='absence'),
+            dict(date=str(past - timedelta(days=1)), student_id='DEMO001', kind='lesson', memo='別日の出席'),
         ])
-        self.nav('出席')
-        self.assertTrue(any('今日の取消済み予定' in w.value for w in self.at.warning))
+        overrides = self.f.data / 'schedule_overrides.csv'
+        attendance = self.f.data / 'attendance_log.csv'
+        protected = {
+            self.f.data / name: (self.f.data / name).read_bytes()
+            for name in ('monthly_schedule.csv', 'seat_assignments.csv', 'curriculum_progress.csv')
+        }
+        overrides_before = pd.read_csv(overrides, dtype=str, keep_default_na=False)
+        attendance_before = pd.read_csv(attendance, dtype=str, keep_default_na=False)
+
+        for screen in ('進捗', '確認', '出席'):
+            with self.subTest(screen=screen):
+                self.nav(screen)
+                expected = screen == '出席'
+                self.assertEqual(any('今日の取消済み予定が1件' in w.value for w in self.at.warning), expected)
+                restore_panels = [e.label for e in self.at.expander if '今日の取消済み予定を復活' in e.label]
+                self.assertEqual(restore_panels, ['↩ 今日の取消済み予定を復活'] if expected else [])
+                restore_buttons = [b for b in self.at.button if str(b.key).startswith('today_cancel_restore_')]
+                self.assertEqual(len(restore_buttons), int(expected))
+                self.assertFalse(any('座席未登録' in warning.value for warning in self.at.warning))
+                self.assertEqual(self.missing_seat_tables(), [])
+
+        self.assertTrue(any('今日の出席記録の対象となる予定はありません' in i.value for i in self.at.info))
+        self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
         restore = next(b for b in self.at.button if str(b.key).startswith('today_cancel_restore_'))
         restore.click().run()
         self.check()
-        overrides = self.f.data / 'schedule_overrides.csv'
-        self.assertTrue(pd.read_csv(overrides).empty)
-        self.assertTrue(pd.read_csv(self.f.data / 'attendance_log.csv').empty)
+        self.assertFalse(any('今日の取消済み予定' in w.value for w in self.at.warning))
+        self.assertFalse(any(str(b.key).startswith('today_cancel_restore_') for b in self.at.button))
+        pd.testing.assert_frame_equal(
+            pd.read_csv(overrides, dtype=str, keep_default_na=False),
+            overrides_before.loc[overrides_before['date'] != str(today)].reset_index(drop=True),
+        )
+        pd.testing.assert_frame_equal(
+            pd.read_csv(attendance, dtype=str, keep_default_na=False),
+            attendance_before.loc[attendance_before['date'] != str(today)].reset_index(drop=True),
+        )
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
         self.assertIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+        self.assertTrue(any('座席未登録の予定が 1 件' in warning.value for warning in self.at.warning))
+        self.assertEqual(len(self.missing_seat_tables()), 1)
 
         self.at.checkbox(key=f'show_date_override_panel_{today}').check().run()
         self.at.date_input(key='ov_target_date').set_value(past).run()
@@ -229,9 +280,10 @@ class TopNavigationTests(unittest.TestCase):
         self.check()
         self.assertEqual(self.at.button(key='app_nav_出席').proto.type, 'primary')
         saved = pd.read_csv(overrides, dtype=str)
-        self.assertEqual(
+        self.assertCountEqual(
             saved[['date', 'student_id', 'slot', 'action']].values.tolist(),
-            [[past.isoformat(), 'DEMO001', '1', 'キャンセル']],
+            [[future.isoformat(), 'DEMO001', '2', 'キャンセル'],
+             [past.isoformat(), 'DEMO001', '1', 'キャンセル']],
         )
 
     def test_month_seats_staged_data_and_return_selection(self):

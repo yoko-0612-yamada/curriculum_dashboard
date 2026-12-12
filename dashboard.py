@@ -9721,7 +9721,7 @@ if page == "閲覧":
             )
         ].copy()
 
-    if not _today_cancel_rows.empty:
+    if is_attendance_input and not _today_cancel_rows.empty:
         _restore_name_map = {}
         if (
             not students.empty
@@ -9747,7 +9747,7 @@ if page == "閲覧":
         )
 
         with st.expander(
-            "↩ 🧹整理候補：🧹整理候補：今日の取消済み予定を復活",
+            "↩ 今日の取消済み予定を復活",
             expanded=True,
         ):
             for _restore_idx, _restore_row in (
@@ -9783,7 +9783,7 @@ if page == "閲覧":
                     st.write(_restore_text)
 
                 with _rc2:
-                    if not is_progress_input and st.button(
+                    if st.button(
                         "復活",
                         key=(
                             f"today_cancel_restore_"
@@ -11129,12 +11129,13 @@ if page == "閲覧":
             missing_seat_df = missing_seat_df.drop_duplicates(subset=["コマ", "生徒"], keep="first")
 
 
-            st.warning(f"⚠ 座席未登録の予定が {len(missing_seat_df)} 件あります。")
-            st.dataframe(
-                missing_seat_df,
-                use_container_width=True,
-                hide_index=True,
-            )
+            if is_attendance_input:
+                st.warning(f"⚠ 座席未登録の予定が {len(missing_seat_df)} 件あります。")
+                st.dataframe(
+                    missing_seat_df,
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
         today_view["_pending_mark"] = ""
         today_view["_missing_mark"] = ""
