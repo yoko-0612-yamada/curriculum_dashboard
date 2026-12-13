@@ -26,6 +26,7 @@ class Operation(Enum):
     SKIP_COURSE = "skip_course"
     MANAGE_CURRICULUM = "manage_curriculum"
     MANAGE_EXAM_TASKS = "manage_exam_tasks"
+    MANAGE_ACHIEVEMENT_DISPLAY = "manage_achievement_display"
     GENERATE_PDF = "generate_pdf"
     GET_PDF = "get_pdf"
     MANAGE_ACCOUNTS = "manage_accounts"

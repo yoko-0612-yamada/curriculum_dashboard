@@ -34,6 +34,9 @@ class LearningTable(Enum):
     EXAM_PROGRESS = "kentei_progress"
     EXAM_RESULTS = "kentei_results"
     EXAM_TRAINING = "kentei_training_status"
+    TECH_EVENTS = "tech_map_events"
+    CERT_EVENTS = "additional_certification_results"
+    NEXT_STAGE = "next_stage_responses"
 
 
 class LearningChangeUnavailable(AccessDenied):
@@ -71,10 +74,11 @@ _VIEW_FIELDS = {
     LearningTable.EXAM_RESULTS: ("student_id", "grade", "result", "score", "pass_date"),
 }
 _MIXED_CATALOGS = {LearningTable.CURRICULUM_TASKS, LearningTable.EXAM_TASKS}
+_EVENT_LEDGERS = {LearningTable.TECH_EVENTS, LearningTable.CERT_EVENTS, LearningTable.NEXT_STAGE}
 _PERSONAL_WRITES = {
     LearningTable.CURRICULUM_TASKS, LearningTable.TASK_PROGRESS, LearningTable.COURSE_HISTORY,
     LearningTable.SUB_ASSIGNMENTS, LearningTable.EXAM_TASKS, LearningTable.EXAM_RESULTS,
-}
+} | _EVENT_LEDGERS
 _SHARED_WRITES = {
     Operation.MANAGE_CURRICULUM: {LearningTable.COURSES, LearningTable.CURRICULUM_TASKS},
     Operation.MANAGE_EXAM_TASKS: {LearningTable.EXAM_TASKS},
@@ -220,8 +224,18 @@ class LearningAccess:
             raise LearningChangeUnavailable("保存先の列と対象生徒を照合できません。")
         old_other = before.loc[~before["student_id"].isin(student_ids)].reset_index(drop=True)
         new_other = updated.loc[~updated["student_id"].isin(student_ids)].reset_index(drop=True)
+        if table in _EVENT_LEDGERS:
+            # The first append may infer string dtypes from a header-only frame.
+            old_other, new_other = old_other.astype(object), new_other.astype(object)
         if not old_other.equals(new_other):
             raise LearningChangeUnavailable("対象外の行が変わる更新は保存できません。")
+        if table in _EVENT_LEDGERS and (
+            len(updated) != len(before) + 1
+            or not before.reset_index(drop=True).astype(object).equals(
+                updated.iloc[:-1].reset_index(drop=True).astype(object)
+            )
+        ):
+            raise LearningChangeUnavailable("既存の成果履歴が変わる更新は保存できません。")
 
     def write_students(
         self,
@@ -231,6 +245,7 @@ class LearningAccess:
         plan: LearningPlan,
         *,
         capability: Operation | None = None,
+        verify_before_commit: Callable[[LearningReader], None] | None = None,
     ) -> None:
         """Run a trusted server plan whose effects are limited to the explicit IDs."""
         if not isinstance(operation, Operation) or operation not in _WRITE_OPERATIONS:
@@ -249,7 +264,8 @@ class LearningAccess:
                 roster = read_learning_table(transaction.read, LearningTable.STUDENTS, ("student_id",))
                 if any(int(roster["student_id"].eq(student_id).sum()) != 1 for student_id in set(student_ids)):
                     raise AccessDenied(_DENIED)
-                change = plan(LearningReader(transaction.read))
+                reader = LearningReader(transaction.read)
+                change = plan(reader)
                 authorize()
                 if change is not None:
                     table, updated = change
@@ -262,6 +278,8 @@ class LearningAccess:
                     self._keep_other_rows(transaction, table, updated, student_ids)
                     authorize()
                     transaction.replace(table, updated)
+                    if verify_before_commit is not None:
+                        verify_before_commit(reader)
                     authorize()
         except AccessDenied:
             raise
