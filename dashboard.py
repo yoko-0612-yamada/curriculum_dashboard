@@ -18815,6 +18815,47 @@ elif page == "管理（入力）":
                     )
                     st.rerun()
 
+            with st.expander("検定課題を途中に挿入"):
+                def _clear_kentei_insert_fields():
+                    st.session_state.pop("kt_admin_insert_order", None)
+                    st.session_state.pop("kt_admin_insert_names", None)
+
+                _insert_notice = st.session_state.pop("kt_admin_insert_notice", "")
+                if _insert_notice:
+                    _clear_kentei_insert_fields()
+                    st.success(_insert_notice)
+                st.caption(
+                    f"挿入先は上で選んだ {add_grade}級／{add_student_label} です。"
+                    "同じ級の指定位置以降は、共通・個別を含めて挿入件数分だけ後ろに移ります。"
+                )
+                with st.form("kt_admin_insert_form"):
+                    insert_order = st.number_input(
+                        "挿入を始める順番", min_value=1, step=1, key="kt_admin_insert_order",
+                    )
+                    insert_names = st.text_area(
+                        "挿入する課題名（1行に1件）",
+                        key="kt_admin_insert_names",
+                        help="入力した順に登録し、task_idは自動で割り当てます。空行は無視します。",
+                    )
+                    insert_submit = st.form_submit_button("途中に挿入して保存", type="primary")
+                    st.form_submit_button("挿入の入力を取り消す", on_click=_clear_kentei_insert_fields)
+
+                if insert_submit:
+                    from kentei_task_order import save_kentei_task_insertion
+
+                    try:
+                        inserted = save_kentei_task_insertion(
+                            KENTEI_TASKS_CSV, str(add_grade).strip(), insert_order,
+                            _student_label_to_id_kt[add_student_label], insert_names, write_csv_atomic,
+                        )
+                    except ValueError as error:
+                        st.error(str(error))
+                    except OSError:
+                        st.error("検定課題の挿入を保存できませんでした。課題一覧を確認してからやり直してください。")
+                    else:
+                        st.session_state["kt_admin_insert_notice"] = f"{add_grade}級の課題を{inserted}件挿入しました。"
+                        st.rerun()
+
         # =====================================================
         # 編集・削除
         # =====================================================
