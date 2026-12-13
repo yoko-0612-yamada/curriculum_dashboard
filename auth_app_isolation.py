@@ -26,6 +26,8 @@ from auth_app_classroom_reads import CLASSROOM_VIEW_TABLES, classroom_view
 from auth_app_classroom_writes import CLASSROOM_WRITE_ACTIONS, CLASSROOM_WRITE_TABLES
 from auth_app_learning_reads import LEARNING_CONFIRMATION_VIEWS, LEARNING_READ_TABLES, learning_confirmation, learning_view
 from auth_app_learning_writes import LEARNING_WRITE_ACTIONS, LEARNING_WRITE_SOURCE_TABLES, LEARNING_WRITE_TABLES
+from auth_app_pdf import SyntheticPdfCoordinator
+from auth_app_pdf_ui import render_pdf_panel
 from auth_app_write_ui import render_write_forms
 from auth_app_writes import SyntheticWriteCoordinator
 from auth_login import LocalAuthentication, LoginDirectory
@@ -80,6 +82,7 @@ class SyntheticDashboardRuntime:
         *,
         clock=monotonic,
         enable_writes: bool = False,
+        enable_pdfs: bool = False,
     ):
         if not _BASE_TABLES <= set(tables) <= _TABLES or any(type(frame) is not pd.DataFrame for frame in tables.values()):
             raise ValueError("出席と生徒の合成データが必要です。")
@@ -89,6 +92,12 @@ class SyntheticDashboardRuntime:
         self.manager = SessionManager(authentication, policy, clock=clock)
         self.writer = SyntheticWriteCoordinator(
             self.manager, self._tables, self.scoped_reader, _WRITE_ACTIONS, enabled=enable_writes,
+        )
+        self.pdf = (
+            SyntheticPdfCoordinator(
+                self.manager, self.scoped_reader, courses_available=LearningTable.COURSES in self._tables,
+            )
+            if enable_pdfs is True else None
         )
 
     def replace_directory(self, directory: LoginDirectory | None) -> None:
@@ -322,14 +331,15 @@ def _show_tables(st, tables: dict[str, pd.DataFrame]) -> None:
         st.dataframe(rows, hide_index=True)
 
 
-def _render_reads(st, access, context, runtime, page: str) -> None:
+def _render_reads(st, access, context, runtime, page: str) -> str | None:
     if page == "管理":
         st.info(_PAGE_DENIED)
-        return
-    if runtime.writer.enabled:
-        st.caption("合成データで接続した操作を「記録操作」から行えます。PDF出力と自動同期は未接続です。")
-    else:
-        st.caption("保存・訂正・取消・削除・PDF出力などは隔離認証に未接続です。")
+        return None
+    if runtime.pdf is None:
+        if runtime.writer.enabled:
+            st.caption("合成データで接続した操作を「記録操作」から行えます。PDF出力と自動同期は未接続です。")
+        else:
+            st.caption("保存・訂正・取消・削除・PDF出力などは隔離認証に未接続です。")
     read_table = runtime.scoped_reader(access, context, _VIEW_PERMISSIONS)
     try:
         if page == "出席":
@@ -356,8 +366,10 @@ def _render_reads(st, access, context, runtime, page: str) -> None:
                     access, context, _VIEW_PERMISSIONS, student_ids=frozenset({selected}),
                 )
                 _show_tables(st, achievement_view(access, context, exact_reader, page, selected))
+                return selected
     except AccessDenied:
         st.error(_READ_DENIED)
+    return None
 
 
 def render_isolated_dashboard(st, mode: str | None) -> None:
@@ -393,18 +405,29 @@ def render_isolated_dashboard(st, mode: str | None) -> None:
         if _PAGE in state and state[_PAGE] not in _PAGES:
             del state[_PAGE]
         page = st.radio("画面", _PAGES, horizontal=True, key=_PAGE)
-        _render_reads(st, access, context, binding.runtime, page)
-        if binding.runtime.writer.enabled:
-            runtime = binding.runtime
+        runtime = binding.runtime
+        selected = _render_reads(st, access, context, runtime, page)
+
+        def still_active():
+            return (
+                _installed() is binding and os.environ.get(MODE_ENV) == "synthetic"
+                and state.get(_HANDLE) == handle and state.get(_CONTEXT) == context and state.get(_PAGE) == page
+            )
+
+        if runtime.writer.enabled:
             reader = runtime.scoped_reader(access, context, _VIEW_PERMISSIONS)
             try:
                 render_write_forms(
                     st, runtime.writer, access, handle, context, page,
-                    lambda: _student_names(access, context, reader),
-                    lambda: (
-                        _installed() is binding and os.environ.get(MODE_ENV) == "synthetic"
-                        and state.get(_HANDLE) == handle and state.get(_CONTEXT) == context and state.get(_PAGE) == page
-                    ),
+                    lambda: _student_names(access, context, reader), still_active,
+                )
+            except AccessDenied:
+                st.error(_READ_DENIED)
+        if runtime.pdf is not None:
+            try:
+                render_pdf_panel(
+                    st, runtime.pdf, handle, context, page, selected,
+                    lambda: still_active() and state.get(_STUDENT) == selected,
                 )
             except AccessDenied:
                 st.error(_READ_DENIED)

@@ -82,10 +82,10 @@ class IsolatedDashboardFixture:
         self.runtime_installed = False
         self.configure_tables({})
 
-    def configure_tables(self, extra_tables, *, enable_writes=False):
+    def configure_tables(self, extra_tables, *, enable_writes=False, enable_pdfs=False):
         self.runtime = SyntheticDashboardRuntime(
             self.directory, SessionPolicy(30, 120, 600, 4), {**self.tables, **extra_tables}, clock=lambda: self.time,
-            enable_writes=enable_writes,
+            enable_writes=enable_writes, enable_pdfs=enable_pdfs,
         )
 
     def new_app(self):
