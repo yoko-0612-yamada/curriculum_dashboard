@@ -27,6 +27,7 @@ PASSWORD = "auth05c_password"
 HANDLE = "auth05c_handle"
 PAGE = "auth05c_page"
 STUDENT = "auth05c_student"
+QUERY = "auth05c_query"
 LATCH = "auth05c_isolated"
 PASSWORD_A = "synthetic passphrase for the isolated instructor"
 PASSWORD_B = "synthetic passphrase for the isolated administrator"
@@ -34,7 +35,7 @@ STUDENT_A = "架空 花子"
 STUDENT_B = "架空 太郎"
 
 
-class IsolatedDashboardTests(unittest.TestCase):
+class IsolatedDashboardFixture:
     @classmethod
     def setUpClass(cls):
         cls.digest_a = hash_password(PASSWORD_A)
@@ -63,7 +64,7 @@ class IsolatedDashboardTests(unittest.TestCase):
              Role.ADMINISTRATOR: frozenset({Operation.LIST, Operation.READ, Operation.MANAGE_ACCOUNTS})},
             "directory-initial",
         )
-        tables = {
+        self.tables = {
             ClassroomTable.STUDENTS: pd.DataFrame(
                 [("002", STUDENT_A), ("2", STUDENT_B)], columns=("student_id", "display_name"),
             ),
@@ -74,11 +75,15 @@ class IsolatedDashboardTests(unittest.TestCase):
             ),
         }
         self.time = 1000.0
-        self.runtime = SyntheticDashboardRuntime(
-            self.directory, SessionPolicy(30, 120, 600, 4), tables, clock=lambda: self.time,
-        )
         self.reads = []
+        self.read_ids = {}
         self.runtime_installed = False
+        self.configure_tables({})
+
+    def configure_tables(self, extra_tables):
+        self.runtime = SyntheticDashboardRuntime(
+            self.directory, SessionPolicy(30, 120, 600, 4), {**self.tables, **extra_tables}, clock=lambda: self.time,
+        )
 
     def new_app(self):
         app = AppTest.from_file(str(self.dashboard), default_timeout=30)
@@ -101,6 +106,7 @@ class IsolatedDashboardTests(unittest.TestCase):
 
         legacy_attempts = []
         self.reads.clear()
+        self.read_ids.clear()
         original_open = builtins.open
         original_io_open = io.open
         original_stat = Path.stat
@@ -132,9 +138,12 @@ class IsolatedDashboardTests(unittest.TestCase):
                 raise AssertionError("隔離起動から旧認証を参照しました")
             return original_env_get(key, *args, **kwargs)
 
-        def tracked_read(runtime, table):
+        def tracked_read(runtime, table, **scope):
             self.reads.append(table)
-            return original_read(runtime, table)
+            rows = original_read(runtime, table, **scope)
+            if "student_id" in rows:
+                self.read_ids[table] = tuple(rows["student_id"])
+            return rows
 
         try:
             with (
@@ -165,6 +174,10 @@ class IsolatedDashboardTests(unittest.TestCase):
         app.text_input(key=LOGIN).set_value(name)
         app.text_input(key=PASSWORD).set_value(password)
         self.button(app, "ログイン").click()
+        return self.run_app(app)
+
+    def open_page(self, app, page):
+        app.radio(key=PAGE).set_value(page)
         return self.run_app(app)
 
     def change_directory(self, *, records=None, policy=None, revision):
@@ -207,6 +220,8 @@ class IsolatedDashboardTests(unittest.TestCase):
         for key in (HANDLE, STUDENT, "legacy_test_draft", "monthly_schedule_edit_df"):
             self.assertNotIn(key, app.session_state)
 
+
+class IsolatedDashboardTests(IsolatedDashboardFixture, unittest.TestCase):
     def test_before_login_wrong_password_and_stopped_account_do_not_read_records(self):
         app = self.new_app()
         app.session_state["auth_ok"] = True
@@ -252,16 +267,68 @@ class IsolatedDashboardTests(unittest.TestCase):
         self.assert_selected_student(app, "002", STUDENT_A, STUDENT_B, "2025-10-02", "2025-10-03")
         self.assert_outstanding_ui(app)
 
-    def test_other_routes_are_explicitly_unavailable_without_table_reads(self):
+    def test_management_is_explicitly_unavailable_without_table_reads(self):
         app = self.login(self.run_app(self.new_app()))
-        for page in ("進捗", "座席", "カレンダー", "確認", "管理"):
+        self.open_page(app, "管理")
+        self.assertEqual(self.reads, [])
+        self.assertNotIn(STUDENT, {field.key for field in app.selectbox})
+        self.assertFalse(app.dataframe)
+        self.assert_outstanding_ui(app)
+
+    def test_unprovided_tables_are_denied_without_a_legacy_fallback(self):
+        app = self.login(self.run_app(self.new_app()))
+        for page in ("座席", "カレンダー", "振替"):
             with self.subTest(page=page):
-                app.radio(key=PAGE).set_value(page)
-                self.run_app(app)
-                self.assertEqual(self.reads, [])
+                self.open_page(app, page)
                 self.assertNotIn(STUDENT, {field.key for field in app.selectbox})
                 self.assertFalse(app.dataframe)
+                self.assertTrue(app.error)
                 self.assert_outstanding_ui(app)
+
+    def test_confirmation_search_and_aggregation_use_only_authorized_rows(self):
+        policy = {**self.directory.policy, Role.INSTRUCTOR: frozenset({
+            Operation.LIST, Operation.READ, Operation.AGGREGATE,
+        })}
+        self.change_directory(policy=policy, revision="with-aggregate")
+        app = self.login(self.run_app(self.new_app()))
+        self.open_page(app, "確認")
+        self.assertEqual(app.dataframe[0].value["student_id"].tolist(), ["002"])
+        self.assertEqual([metric.value for metric in app.metric], ["1", "1"])
+        self.assertEqual(self.read_ids[ClassroomTable.ATTENDANCE], ("002",))
+
+        app.text_input(key=QUERY).set_value(STUDENT_B)
+        self.run_app(app)
+        self.assertTrue(app.dataframe[0].value.empty)
+        self.assertEqual([metric.value for metric in app.metric], ["0", "0"])
+        self.assertNotIn(ClassroomTable.ATTENDANCE, self.reads)
+        self.assertFalse(app.warning)
+        self.assert_outstanding_ui(app)
+
+    def test_confirmation_without_aggregate_access_does_not_read_attendance(self):
+        app = self.login(self.run_app(self.new_app()))
+        self.open_page(app, "確認")
+        self.assertEqual(app.dataframe[0].value["student_id"].tolist(), ["002"])
+        self.assertFalse(app.metric)
+        self.assertEqual(self.reads, [ClassroomTable.STUDENTS])
+
+    def test_revoked_account_discards_confirmation_query_and_previous_rows(self):
+        app = self.login(self.run_app(self.new_app()))
+        self.open_page(app, "確認")
+        app.text_input(key=QUERY).set_value(STUDENT_A)
+        self.run_app(app)
+        self.assertEqual(app.dataframe[0].value["student_id"].tolist(), ["002"])
+
+        teacher, administrator = self.directory.records
+        stopped = replace(teacher, account=replace(teacher.account, active=False))
+        self.change_directory(records=(stopped, administrator), revision="stopped-while-viewing")
+        self.run_app(app)
+        self.assert_login_visible(app)
+        self.assertNotIn(QUERY, app.session_state)
+        self.assertEqual(self.reads, [])
+        self.login(app, "Administrator", PASSWORD_B)
+        self.open_page(app, "確認")
+        self.assertEqual(app.text_input(key=QUERY).value, "")
+        self.assertEqual(app.dataframe[0].value["student_id"].tolist(), ["2"])
 
     def test_logout_and_account_switch_clear_prior_selection_and_drafts(self):
         for label in ("ログアウト", "アカウント切替"):
