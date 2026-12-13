@@ -20,6 +20,8 @@ from auth_permissions import (
     Account,
     Operation,
     RolePolicy,
+    StudentScope,
+    _allows,
     _valid_account,
     _valid_id,
     _valid_policy,
@@ -50,6 +52,17 @@ class AccessContext:
 
 class AccessDenied(PermissionError):
     """An operation was not authorized in the current context."""
+
+
+@dataclass(frozen=True)
+class StudentAccess:
+    """Scope for one server-side operation, valid only for the current check."""
+
+    all_students: bool
+    student_ids: frozenset[str]
+
+    def includes(self, student_id: str) -> bool:
+        return _valid_id(student_id) and (self.all_students or student_id in self.student_ids)
 
 
 _READ_OPERATIONS = frozenset({Operation.READ, Operation.LIST, Operation.AGGREGATE, Operation.GET_PDF})
@@ -100,6 +113,20 @@ class AccessControl:
     def current_context(self) -> AccessContext | None:
         resolved = self._resolve()
         return resolved[0] if resolved is not None else None
+
+    def student_access(self, context: AccessContext, operation: Operation) -> StudentAccess | None:
+        """Resolve a checked scope before reading rows, including an empty roster."""
+        if type(context) is not AccessContext or not isinstance(operation, Operation):
+            return None
+        if operation is Operation.MANAGE_ACCOUNTS:
+            return None
+        resolved = self._resolve()
+        if resolved is None:
+            return None
+        current, account, policy = resolved
+        if context != current or not _allows(account, policy, operation):
+            return None
+        return StudentAccess(account.student_scope is StudentScope.ALL_STUDENTS, account.student_ids)
 
     def permits_students(
         self,
