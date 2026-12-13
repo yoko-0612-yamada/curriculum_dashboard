@@ -21,8 +21,13 @@ import pandas as pd
 
 from auth_access import AccessContext, AccessControl, AccessDenied, StudentAccess
 from auth_app_achievement_reads import ACHIEVEMENT_PAGES, ACHIEVEMENT_READ_TABLES, achievement_candidates, achievement_view
+from auth_app_achievement_writes import ACHIEVEMENT_WRITE_ACTIONS, ACHIEVEMENT_WRITE_TABLES
 from auth_app_classroom_reads import CLASSROOM_VIEW_TABLES, classroom_view
+from auth_app_classroom_writes import CLASSROOM_WRITE_ACTIONS, CLASSROOM_WRITE_TABLES
 from auth_app_learning_reads import LEARNING_CONFIRMATION_VIEWS, LEARNING_READ_TABLES, learning_confirmation, learning_view
+from auth_app_learning_writes import LEARNING_WRITE_ACTIONS, LEARNING_WRITE_SOURCE_TABLES, LEARNING_WRITE_TABLES
+from auth_app_write_ui import render_write_forms
+from auth_app_writes import SyntheticWriteCoordinator
 from auth_login import LocalAuthentication, LoginDirectory
 from auth_permissions import Operation
 from auth_sessions import SessionHandle, SessionManager, SessionPolicy
@@ -46,7 +51,10 @@ _CLASSROOM_PAGES = ("座席", "カレンダー", "振替")
 _LEARNING_PAGES = {"進捗": "カリキュラム", "検定": "検定"}
 _PAGES = ("出席", "進捗", "座席", "カレンダー", "確認", "振替", "検定", *ACHIEVEMENT_PAGES, "管理")
 _BASE_TABLES = frozenset({ClassroomTable.STUDENTS, ClassroomTable.ATTENDANCE})
-_TABLES = (_BASE_TABLES | CLASSROOM_VIEW_TABLES | LEARNING_READ_TABLES | ACHIEVEMENT_READ_TABLES) - {LearningTable.STUDENTS}
+_READ_TABLES = _BASE_TABLES | CLASSROOM_VIEW_TABLES | LEARNING_READ_TABLES | ACHIEVEMENT_READ_TABLES
+_WRITE_TABLES = CLASSROOM_WRITE_TABLES | LEARNING_WRITE_TABLES | ACHIEVEMENT_WRITE_TABLES | LEARNING_WRITE_SOURCE_TABLES
+_TABLES = (_READ_TABLES | _WRITE_TABLES) - {LearningTable.STUDENTS}
+_WRITE_ACTIONS = (*CLASSROOM_WRITE_ACTIONS, *LEARNING_WRITE_ACTIONS, *ACHIEVEMENT_WRITE_ACTIONS)
 _MIXED_TABLES = {LearningTable.CURRICULUM_TASKS, LearningTable.EXAM_TASKS}
 _VIEW_PERMISSIONS = (Operation.LIST, Operation.READ)
 _READ_OPERATIONS = {*_VIEW_PERMISSIONS, Operation.AGGREGATE}
@@ -71,6 +79,7 @@ class SyntheticDashboardRuntime:
         tables: Mapping[Enum, pd.DataFrame],
         *,
         clock=monotonic,
+        enable_writes: bool = False,
     ):
         if not _BASE_TABLES <= set(tables) <= _TABLES or any(type(frame) is not pd.DataFrame for frame in tables.values()):
             raise ValueError("出席と生徒の合成データが必要です。")
@@ -78,6 +87,9 @@ class SyntheticDashboardRuntime:
         self._tables = {table: frame.copy(deep=True) for table, frame in tables.items()}
         authentication = LocalAuthentication(lambda: self._directory, lambda: None)
         self.manager = SessionManager(authentication, policy, clock=clock)
+        self.writer = SyntheticWriteCoordinator(
+            self.manager, self._tables, self.scoped_reader, _WRITE_ACTIONS, enabled=enable_writes,
+        )
 
     def replace_directory(self, directory: LoginDirectory | None) -> None:
         with self.manager.synchronized():
@@ -90,7 +102,7 @@ class SyntheticDashboardRuntime:
         # Use one authoritative roster for all features and filter at the source adapter.
         storage_key = ClassroomTable.STUDENTS if table is LearningTable.STUDENTS else table
         rows = self._tables.get(storage_key)
-        if not scopes or rows is None or not rows.columns.is_unique:
+        if table not in _READ_TABLES or not scopes or rows is None or not rows.columns.is_unique:
             raise AccessDenied(_READ_DENIED)
         if table is LearningTable.COURSES:
             return rows.copy(deep=True).reset_index(drop=True)
@@ -314,7 +326,10 @@ def _render_reads(st, access, context, runtime, page: str) -> None:
     if page == "管理":
         st.info(_PAGE_DENIED)
         return
-    st.caption("保存・訂正・取消・削除・PDF出力などは隔離認証に未接続です。")
+    if runtime.writer.enabled:
+        st.caption("合成データで接続した操作を「記録操作」から行えます。PDF出力と自動同期は未接続です。")
+    else:
+        st.caption("保存・訂正・取消・削除・PDF出力などは隔離認証に未接続です。")
     read_table = runtime.scoped_reader(access, context, _VIEW_PERMISSIONS)
     try:
         if page == "出席":
@@ -379,3 +394,17 @@ def render_isolated_dashboard(st, mode: str | None) -> None:
             del state[_PAGE]
         page = st.radio("画面", _PAGES, horizontal=True, key=_PAGE)
         _render_reads(st, access, context, binding.runtime, page)
+        if binding.runtime.writer.enabled:
+            runtime = binding.runtime
+            reader = runtime.scoped_reader(access, context, _VIEW_PERMISSIONS)
+            try:
+                render_write_forms(
+                    st, runtime.writer, access, handle, context, page,
+                    lambda: _student_names(access, context, reader),
+                    lambda: (
+                        _installed() is binding and os.environ.get(MODE_ENV) == "synthetic"
+                        and state.get(_HANDLE) == handle and state.get(_CONTEXT) == context and state.get(_PAGE) == page
+                    ),
+                )
+            except AccessDenied:
+                st.error(_READ_DENIED)

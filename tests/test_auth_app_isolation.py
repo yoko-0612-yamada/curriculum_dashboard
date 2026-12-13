@@ -28,6 +28,8 @@ HANDLE = "auth05c_handle"
 PAGE = "auth05c_page"
 STUDENT = "auth05c_student"
 QUERY = "auth05c_query"
+WRITE_ACTION = "auth05c_write_action"
+WRITE_STUDENT = "auth05c_write_student"
 LATCH = "auth05c_isolated"
 PASSWORD_A = "synthetic passphrase for the isolated instructor"
 PASSWORD_B = "synthetic passphrase for the isolated administrator"
@@ -80,9 +82,10 @@ class IsolatedDashboardFixture:
         self.runtime_installed = False
         self.configure_tables({})
 
-    def configure_tables(self, extra_tables):
+    def configure_tables(self, extra_tables, *, enable_writes=False):
         self.runtime = SyntheticDashboardRuntime(
             self.directory, SessionPolicy(30, 120, 600, 4), {**self.tables, **extra_tables}, clock=lambda: self.time,
+            enable_writes=enable_writes,
         )
 
     def new_app(self):
@@ -179,6 +182,32 @@ class IsolatedDashboardFixture:
     def open_page(self, app, page):
         app.radio(key=PAGE).set_value(page)
         return self.run_app(app)
+
+    def start_write(self, app, page, action_key, student_id=None):
+        self.open_page(app, page)
+        app.selectbox(key=WRITE_ACTION).set_value(action_key)
+        self.run_app(app)
+        if student_id is not None:
+            app.selectbox(key=WRITE_STUDENT).set_value(student_id)
+            self.run_app(app)
+        self.button(app, "入力を開始").click()
+        return self.run_app(app)
+
+    def submit_write(self, app, **fields):
+        draft = self.runtime.writer.current_draft(app.session_state[HANDLE])
+        prefix = f"auth05c_field_{draft.token}_"
+        widgets = {
+            widget.key.removeprefix(prefix): widget for widget in (*app.text_input, *app.selectbox)
+            if widget.key and widget.key.startswith(prefix)
+        }
+        self.assertTrue(fields.keys() <= widgets.keys())
+        for name, value in fields.items():
+            widgets[name].set_value(value)
+        self.button(app, "この内容で確定").click()
+        return self.run_app(app)
+
+    def stored_rows(self, table):
+        return self.runtime._tables[table].copy(deep=True)
 
     def change_directory(self, *, records=None, policy=None, revision):
         self.directory = replace(
