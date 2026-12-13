@@ -28,7 +28,10 @@ class Operation(Enum):
     MANAGE_EXAM_TASKS = "manage_exam_tasks"
     MANAGE_ACHIEVEMENT_DISPLAY = "manage_achievement_display"
     GENERATE_PDF = "generate_pdf"
+    PUBLISH_PDF = "publish_pdf"
+    UPDATE_PDF = "update_pdf"
     GET_PDF = "get_pdf"
+    MANAGE_PDF_OUTPUT = "manage_pdf_output"
     MANAGE_ACCOUNTS = "manage_accounts"
 
 

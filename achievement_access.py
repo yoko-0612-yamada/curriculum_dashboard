@@ -50,7 +50,7 @@ _LEDGERS = {
     AchievementArea.NEXT_STAGE: LearningTable.NEXT_STAGE,
 }
 _VIEW_TABLES = {
-    AchievementArea.TECH_MAP: {LearningTable.TECH_EVENTS},
+    AchievementArea.TECH_MAP: {LearningTable.STUDENTS, LearningTable.TECH_EVENTS},
     AchievementArea.CERTIFICATION_MAP: {LearningTable.STUDENTS, LearningTable.EXAM_RESULTS, LearningTable.CERT_EVENTS},
     AchievementArea.NEXT_STAGE: {LearningTable.NEXT_STAGE},
 }
@@ -135,6 +135,12 @@ class AchievementAccess:
         target = AchievementTarget(context, area, student_id)
         self._check_target(target, area, Operation.READ, self._read_table)
         return target
+
+    def require_operation(self, target: AchievementTarget, operation: Operation) -> None:
+        """Revalidate a server-held target for a separate downstream operation."""
+        if type(target) is not AchievementTarget:
+            raise AccessDenied(_DENIED)
+        self._check_target(target, target.area, operation, self._read_table)
 
     def view(
         self,
