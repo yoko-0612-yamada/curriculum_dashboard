@@ -321,6 +321,7 @@ from datetime import date
 import os
 import secrets
 import json
+import sys
 import tempfile
 
 import pandas as pd
@@ -610,6 +611,17 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+# The isolated entry finishes before legacy navigation, authentication or data I/O.
+_isolated_auth_mode = os.environ.get("LUMAI_AUTH_05C_01_ISOLATED")
+_isolated_auth_session = st.session_state.get("auth05c_isolated")
+if _isolated_auth_mode is not None or _isolated_auth_session is True or "auth_app_isolation" in sys.modules:
+    from auth_app_isolation import render_isolated_dashboard, requires_isolated_mode
+
+    if requires_isolated_mode(__file__, _isolated_auth_mode, _isolated_auth_session):
+        render_isolated_dashboard(st, _isolated_auth_mode)
+        st.stop()
+
 st.markdown(
     '<h1 style="font-size:1.35rem; line-height:1.4; padding:0; margin:0 0 0.25rem;">教室運営ツール</h1>',
     unsafe_allow_html=True,
