@@ -3,8 +3,8 @@
 The server loads a complete directory of pre-hashed credentials and a role
 policy. Login names are exact, case-sensitive lookup keys. Authorization uses
 the separately assigned account ID, which the adapter must never recycle.
-A successful result is handed to a trusted caller. This module does not install
-a session, issue a client token, or persist credentials.
+A successful result is handed to a trusted caller. The verified version can be
+checked again by a session manager before accepting that result.
 
 A directory transaction must serialize identity and directory changes with
 commit, advance its revision on every change, stage changes until normal exit,
@@ -65,6 +65,21 @@ class LoginDirectory:
     records: tuple[LoginRecord, ...] = field(repr=False)
     policy: RolePolicy = field(repr=False)
     revision: str
+
+
+@dataclass(frozen=True)
+class VerifiedLogin:
+    """Server-only authentication result tied to the observed directory."""
+
+    subject: AuthenticatedSubject
+    directory_revision: str
+    password: PasswordDigest = field(repr=False)
+
+
+@dataclass(frozen=True)
+class LoginAuthority:
+    permissions: PermissionSnapshot
+    password: PasswordDigest = field(repr=False)
 
 
 class LoginDirectoryWrite(Protocol):
@@ -178,6 +193,10 @@ class LocalAuthentication:
             return None
 
     def authenticate(self, login_name: str, password: str) -> AuthenticatedSubject | None:
+        result = self.verify_login(login_name, password)
+        return result.subject if result is not None else None
+
+    def verify_login(self, login_name: str, password: str) -> VerifiedLogin | None:
         material = _password_bytes(password)
         if not _valid_login_name(login_name) or material is None:
             return None
@@ -192,11 +211,15 @@ class LocalAuthentication:
             latest = self._directory()
             if directory != latest or _by_login(latest, login_name) != record:
                 return None
-            return subject
+            return VerifiedLogin(subject, latest.revision, record.password)
         except Exception:
             return None
 
     def permission_snapshot(self, account_id: str) -> PermissionSnapshot | None:
+        authority = self.login_authority(account_id)
+        return authority.permissions if authority is not None else None
+
+    def login_authority(self, account_id: str) -> LoginAuthority | None:
         if not _valid_id(account_id):
             return None
         directory = self._directory()
@@ -205,7 +228,7 @@ class LocalAuthentication:
         record = next((record for record in directory.records if record.account.account_id == account_id), None)
         if record is None or not _eligible(record, directory.policy):
             return None
-        return PermissionSnapshot(record.account, directory.policy, directory.revision)
+        return LoginAuthority(PermissionSnapshot(record.account, directory.policy, directory.revision), record.password)
 
     def _require_current(self, context: AccessContext) -> None:
         if type(context) is not AccessContext or self.access.current_context() != context:
