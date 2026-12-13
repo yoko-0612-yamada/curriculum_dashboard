@@ -97,14 +97,27 @@ def _insert_tasks(columns, rows, grade, start_order, student_id, names):
     return pd.DataFrame(rows + added, columns=columns)
 
 
-def save_kentei_task_insertion(path, grade, start_order, student_id, task_names, atomic_writer):
-    """Read the latest master and save the new group and shifted orders together."""
+def _insertion_names(grade, start_order, task_names):
     names = [name.strip() for name in task_names.splitlines() if name.strip()]
     if not names:
         raise ValueError("挿入する課題名を1行に1件入力してください。")
     if grade not in {"4", "3", "2", "1"} or type(start_order) is not int or start_order < 1:
         raise ValueError("挿入先の級と順番を確認してください。")
+    return names
 
+
+def plan_kentei_task_insertion(tasks, grade, start_order, student_id, task_names):
+    """Return the updated task master without changing the input or writing files."""
+    names = _insertion_names(grade, start_order, task_names)
+    columns = list(tasks.columns)
+    if not _TASK_COLUMNS.issubset(columns) or len(columns) != len(set(columns)):
+        raise ValueError("検定課題一覧のCSV見出しを確認してください。")
+    return _insert_tasks(columns, tasks.to_dict("records"), grade, start_order, student_id, names)
+
+
+def save_kentei_task_insertion(path, grade, start_order, student_id, task_names, atomic_writer):
+    """Read the latest master and save the new group and shifted orders together."""
+    names = _insertion_names(grade, start_order, task_names)
     path = Path(path)
     with _INSERT_LOCK:
         source = path.read_bytes()
