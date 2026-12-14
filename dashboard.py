@@ -15671,6 +15671,7 @@ elif page == "管理（入力）":
         "🧩 サブ課題管理",
         "🗓️ スケジュール例外",
         "🛠 システム設定",
+        "教室引き継ぎ用Excel出力",
         "ℹ️ 運用メモ",
     ]
 
@@ -15716,6 +15717,23 @@ elif page == "管理（入力）":
     elif "admin_include_inactive" in st.session_state:
         # 月スケジュールでは使わないが、元の管理メニューへ戻るときの設定は保持する。
         st.session_state.admin_include_inactive = st.session_state.admin_include_inactive
+
+    if admin_section == "教室引き継ぎ用Excel出力":
+        st.subheader("教室引き継ぎ用Excel出力")
+        st.warning("教室アプリと関連する書込みをすべて終了してから、Windowsの専用プログラムで出力してください。")
+        st.markdown(
+            "1. 編集を保存し、教室アプリを起動したウィンドウを終了します。"
+            "ブラウザーを閉じるだけではアプリは終了しません。\n"
+            "2. 他端末での操作・同期・バックグラウンド更新・CSV編集を止めます。\n"
+            "3. 更新した教室運営ツールのフォルダに戻り、"
+            " `handover_offline/教室引き継ぎExcel出力.cmd` をダブルクリックします。\n"
+            "4. 専用画面で入力フォルダと、元データとは別のローカル出力フォルダを選びます。"
+        )
+        st.info(
+            "指定した保存先に新しいZIPが作成されます。中には日常操作用Excel・"
+            "履歴確認用Excel・ID対応表が入ります。同名の出力や容量超過があれば停止します。"
+        )
+        st.caption("Windowsでの初回準備と制限は、handover_offline/操作手順書.md を確認してください。")
 
     if admin_section == "🏅 検定MAP":
         from certification_map_ui import render as render_certification_map
