@@ -246,6 +246,12 @@ class UpdateUiTests(TestCase):
         self.assertTrue(any('テスト生徒01' in x.value and 'Python' in x.value for x in a.markdown))
         a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
         self.assertTrue(any('PDFを' in x.value for x in a.success))
+        self.assertTrue(any(b.proto.label == 'Wordをダウンロード' for b in a.get('download_button')))
+        from .test_map_word import inspect_docx
+        text, cards = inspect_docx(a.session_state['tech_map_update_generated_word'][1])
+        self.assertIn('テスト生徒01', text)
+        self.assertEqual(len(cards), 1)
+        self.assertIn('完了', cards[0])
         self.assertEqual(a.button(key='tm_update_execute').label,'PDFを更新（上書き）')
         self.assertEqual(len(ev.load(self.f.data/'tech_map_events.csv')),1)
         a.button(key='tm_update_execute').click().run();self.assertFalse(a.exception)
@@ -259,6 +265,7 @@ class UpdateUiTests(TestCase):
         a.selectbox(key='tm_update_technology_DEMO001_DEMO_C01').set_value('python').run()
         with patch.object(upd,'generate_pdf',side_effect=ValueError('test font failure')):
             a.button(key='tm_update_execute').click().run()
+        self.assertNotIn('tech_map_update_generated_word', a.session_state)
         self.assertTrue(any('PDFは更新できていません' in x.value for x in a.warning))
         self.assertEqual(a.button(key='tm_update_execute').label,'PDF更新を再試行')
         a.run();self.assertFalse(a.exception)

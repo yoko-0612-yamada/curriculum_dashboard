@@ -159,7 +159,7 @@ def publish(directory, sid, status_display):
             raise ValueError('PDFを置き換えられません。PDFを閉じ、保存先の権限を確認して再試行してください。前のPDFは残しています。') from exc
         finally: output_lock.unlink()
     finally: lock.unlink()
-    return dict(path=path, data=data, review=review)
+    return dict(path=path, data=data, review=review, document=document)
 
 
 def selected_record(item, tech, milestone):

@@ -1,6 +1,7 @@
 """Phase D UI. Read-only, signature-bound in-memory downloads."""
 from datetime import date
 from tech_map_pdf import PdfError, eligible_items, prepare_pdf, generate_pdf, safe_filename
+from map_word_ui import companion, display
 
 PDF_KEY = 'tech_map_generated_pdf'
 
@@ -8,7 +9,8 @@ PDF_KEY = 'tech_map_generated_pdf'
 def render(st, confirmed, reload_review):
     sig = confirmed['signature']
     cached = st.session_state.get(PDF_KEY)
-    if cached and cached['signature'] != sig:
+    sid = confirmed['student_id']
+    if cached and (cached['signature'], cached.get('student_id')) != (sig, sid):
         st.session_state.pop(PDF_KEY, None)
     st.subheader('TECH MAP PDF')
     st.write(confirmed['student_display_name'] + ' さんのTECH MAPを作成します。')
@@ -33,18 +35,24 @@ def render(st, confirmed, reload_review):
             latest = reload_review()
             document = prepare_pdf(confirmed, latest, acknowledged=acknowledged, created_on=date.today())
             data = generate_pdf(document)
-            st.session_state[PDF_KEY] = dict(signature=sig, data=data,
-                filename=safe_filename(document['student_display_name'], document['created_on']))
+            filename = safe_filename(document['student_display_name'], document['created_on'])
+            word = companion(st, 'tech', document)
+            latest = reload_review()
+            if (latest['signature'], latest['student_id']) != (sig, sid):
+                raise PdfError('生成中に内容が変更されました。再確認してください。')
+            st.session_state[PDF_KEY] = dict(signature=sig, student_id=sid, data=data,
+                                            filename=filename, word=word)
             st.success('PDFを作成しました。対象と掲載内容を確認してダウンロードしてください。')
         except PdfError as exc:
             st.error(str(exc))
             # A race with any update requires a new Phase C confirmation, not a retry of stale data.
-            if 'latest' in locals() and latest.get('signature') != sig:
+            if 'latest' in locals() and (latest.get('signature'), latest.get('student_id')) != (sig, sid):
                 st.session_state.pop('tech_map_confirmed_review', None)
         except Exception:
             st.error('PDFを作成できませんでした。内容を再確認してください。')
     cached = st.session_state.get(PDF_KEY)
-    if cached and cached['signature'] == sig and acknowledged:
+    if cached and (cached['signature'], cached.get('student_id')) == (sig, sid) and acknowledged:
         st.download_button('TECH MAP PDFをダウンロード', data=cached['data'],
                            file_name=cached['filename'], mime='application/pdf',
                            key='tm_pdf_download', use_container_width=True)
+        display(st, 'tm_word_download', cached.get('word'), cached['filename'])

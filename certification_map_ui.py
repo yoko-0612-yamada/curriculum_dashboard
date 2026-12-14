@@ -6,6 +6,10 @@ import certification_map as model
 import certification_results as results
 import certification_map_output as output
 from tech_map_update import load_output, save_output
+from map_word_ui import display_current, remember
+
+
+WORD_CACHE = 'certification_generated_word'
 
 
 def render(st,directory,status_display,*,excluded_student_ids=(),student_candidate_mask=None):
@@ -18,7 +22,7 @@ def render(st,directory,status_display,*,excluded_student_ids=(),student_candida
         requested_unavailable = requested is not None and requested not in entries
         previous = st.session_state.get('certification_student')
         if requested_unavailable or previous not in entries:
-            for key in ('certification_student','certification_draft','certification_flash','certification_pdf_failure'):
+            for key in ('certification_student','certification_draft','certification_flash','certification_pdf_failure',WORD_CACHE):
                 st.session_state.pop(key,None)
             if not requested_unavailable and previous:
                 st.info('選択していた生徒が候補から外れました。対象を選び直してください。')
@@ -40,9 +44,11 @@ def render(st,directory,status_display,*,excluded_student_ids=(),student_candida
             key='certification_student', on_change=clear_requested_student,
         )
         if sid is None:
+            st.session_state.pop(WORD_CACHE, None)
             return
         current=model.review(directory,sid,status_display,sources=sources)
         if current['errors']:
+            st.session_state.pop(WORD_CACHE, None)
             for message in current['errors']:st.error(message)
             return
         st.write(current['student_display_name']+' さんの合格記録')
@@ -57,25 +63,31 @@ def render(st,directory,status_display,*,excluded_student_ids=(),student_candida
         if flash and flash[0]==sid:st.success(flash[1])
         root=load_output(directory)
         if root is None:
+            st.session_state.pop(WORD_CACHE, None)
             st.info('初回のみ、このPC上のMAP保存先を指定します。TECH MAPと同じ設定を使い、検定MAPは専用サブフォルダへ保存します。')
             folder=st.text_input('PC上のMAP保存フォルダ（絶対パス）',key='cert_output_folder')
             if st.button('このPCの保存先を設定',key='cert_output_save',disabled=not folder.strip()):
                 save_output(directory,folder);st.rerun()
         else:
             existing=output.current_pdf(directory,current)
-            if existing:
-                st.download_button('検定MAPを開く・ダウンロード',data=existing['data'],file_name=existing['path'].name,mime='application/pdf',key='cert_download')
-            else:st.caption('現在の記録に一致するPDFはまだありません。出力・更新してください。')
+            if not existing:
+                st.session_state.pop(WORD_CACHE, None)
+                st.caption('現在の記録に一致するPDFはまだありません。出力・更新してください。')
             failure=st.session_state.get('certification_pdf_failure')
             if failure and failure[0]==sid:st.error('PDFを更新できていません。前のPDFがある場合は保持しています。'+failure[1])
             label='PDF更新を再試行' if failure and failure[0]==sid else 'PDFを出力・更新'
             if st.button(label,key='cert_publish',type='primary'):
-                try:output.publish(directory,sid,status_display,current['signature'])
+                st.session_state.pop(WORD_CACHE, None)
+                try:result=output.publish(directory,sid,status_display,current['signature'])
                 except (ValueError,OSError,UnicodeError) as exc:st.session_state['certification_pdf_failure']=(sid,str(exc))
                 else:
+                    remember(st, WORD_CACHE, 'certification', result, result['review'])
                     st.session_state.pop('certification_pdf_failure',None)
                     st.session_state['certification_flash']=(sid,current['student_display_name']+' さんの検定MAPを出力・更新しました。')
                 st.rerun()
+            if existing:
+                st.download_button('検定MAPを開く・ダウンロード',data=existing['data'],file_name=existing['path'].name,mime='application/pdf',key='cert_download')
+                display_current(st, WORD_CACHE, 'cert_word_download', existing['data'], existing['path'].name, current)
         draft=st.session_state.get('certification_draft')
         editing=bool(draft and draft['scope'][0]==sid and draft['action'] in ('correction','cancellation'))
         with st.expander('追加検定の登録・訂正・取消',expanded=editing):
@@ -126,4 +138,5 @@ def render(st,directory,status_display,*,excluded_student_ids=(),student_candida
                 st.dataframe(current['additional_history'],hide_index=True)
         st.caption('Scratchの受験日・合否は、既存の「検定課題」→「検定 合格登録」の受験履歴から修正してください。PDF専用の日付は保存しません。')
     except (ValueError,OSError,UnicodeError) as exc:
+        st.session_state.pop(WORD_CACHE, None)
         st.error('検定MAPの処理を停止しました：'+str(exc))

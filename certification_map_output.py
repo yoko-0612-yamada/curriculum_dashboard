@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from tech_map_update import atomic_bytes, student_key, _name_key, load_output
 from tech_map_pdf import safe_filename
 from certification_map import review as load_review
-from certification_map_pdf import generate_pdf, OUTPUT_VERSION
+from certification_map_pdf import prepare_pdf, render_pdf as generate_pdf, OUTPUT_VERSION
 
 MARKER=b'\n%LUMAI-CERTIFICATION-MAP '
 
@@ -60,7 +60,8 @@ def lock(path):
 def publish(directory,sid,status_display,expected_signature):
     root=output_root(directory);review=load_review(directory,sid,status_display)
     if review['signature']!=expected_signature:raise ValueError('検定結果が変更されています。表示を再読込してから出力してください。')
-    data=generate_pdf(review)
+    document=prepare_pdf(review)
+    data=generate_pdf(document)
     if not data.startswith(b'%PDF-') or not data.rstrip().endswith(b'%%EOF'):raise ValueError('PDF生成結果が不正です。')
     meta=dict(kind='certification',student_key=student_key(sid),signature=review['signature'],
               output_version=OUTPUT_VERSION,digest=hashlib.sha256(data).hexdigest())
@@ -73,4 +74,4 @@ def publish(directory,sid,status_display,expected_signature):
             path=pdf_path(root,sid,review['student_display_name'])
             try:atomic_bytes(path,data)
             except PermissionError as exc:raise ValueError('PDFを閉じて再試行してください。置換できなかったため、前のPDFを保持しています。') from exc
-    return dict(path=path,data=data)
+    return dict(path=path,data=data,document=document,review=review)

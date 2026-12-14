@@ -273,7 +273,7 @@ class MapCandidateUiTests(TestCase):
         sig=a.session_state['tech_map_confirmed_review']['signature']
         a.checkbox(key='tm_pdf_ack_'+sig).check().run()
         a.button(key='tm_pdf_generate').click().run();self.ok(a)
-        self.assertTrue(a.get('download_button'))
+        self.assertTrue(any(b.proto.label == 'Wordをダウンロード' for b in a.get('download_button')))
         self.toggle(a,False)
         self.assertNotIn('tech_map_confirmed_review',a.session_state)
         self.assertNotIn('tech_map_generated_pdf',a.session_state)
@@ -286,7 +286,13 @@ class MapCandidateUiTests(TestCase):
     def test_certification_download_changes_target_without_touching_pdf(self):
         a=self.retired_selected(*MAPS[1]);before=self.snapshot()
         a.button(key='cert_publish').click().run();self.ok(a)
-        self.assertTrue(a.get('download_button'))
+        from .test_map_word import inspect_docx
+        self.assertTrue(any(b.proto.label == 'Wordをダウンロード' for b in a.get('download_button')))
+        word_text, cards = inspect_docx(a.session_state['certification_generated_word'][1])
+        self.assertIn('退会架空', word_text)
+        self.assertNotIn('在籍架空', word_text)
+        self.assertEqual(len(cards), 1)
+        self.assertIn('Bronze', cards[0])
         pdf=next((self.f.root/'pdfs'/'CERTIFICATION_MAP').glob('*.pdf'))
         pdf_before=(pdf.read_bytes(),pdf.stat().st_mtime_ns)
         self.toggle(a,False)
@@ -295,6 +301,7 @@ class MapCandidateUiTests(TestCase):
         self.assertFalse(any('退会架空 さんの合格記録' in m.value for m in a.markdown))
         self.toggle(a,True);a.selectbox(key='certification_student').set_value('B').run();self.ok(a)
         self.assertTrue(a.get('download_button'))
+        self.assertFalse(any(b.proto.label == 'Wordをダウンロード' for b in a.get('download_button')))
         self.assertEqual(pdf_before,(pdf.read_bytes(),pdf.stat().st_mtime_ns))
         self.assertEqual(before,self.snapshot())
 

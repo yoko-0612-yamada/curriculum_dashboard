@@ -77,6 +77,7 @@ render(st,DATA,status)
         with patch.object(output,'generate_pdf',side_effect=ValueError('generation failed')):
             self.a.button(key='cert_publish').click().run()
         self.ok();self.assertEqual(old_pdf.read_bytes(),old_bytes)
+        self.assertNotIn('certification_generated_word', self.a.session_state)
         self.assertEqual(before,(self.data/'additional_certification_results.csv').read_bytes())
         with patch.object(output,'atomic_bytes',side_effect=PermissionError('open')):
             self.a.button(key='cert_publish').click().run()
@@ -91,6 +92,14 @@ render(st,DATA,status)
         self.a.button(key='cert_publish').click().run();self.assertTrue(self.a.get('download_button'))
         (self.data/'kentei_results.csv').write_text('student_id,grade,result,pass_date\nA,3,合格,2026-01-02\n')
         self.a.run();self.assertFalse(self.a.get('download_button'))
+        self.assertNotIn('certification_generated_word', self.a.session_state)
+
+    def test_word_failure_preserves_current_pdf_download(self):
+        with patch('map_word_ui.generate_word', side_effect=ValueError('synthetic Word failure')):
+            self.a.button(key='cert_publish').click().run()
+        self.ok()
+        self.assertEqual([button.proto.label for button in self.a.get('download_button')], ['検定MAPを開く・ダウンロード'])
+        self.assertTrue(any('Wordを作成できません' in msg.value for msg in self.a.warning))
 
     def test_corrupt_data_stops_outside_expander(self):
         (self.data/'additional_certification_results.csv').write_text('broken\n');self.a.run();self.ok()

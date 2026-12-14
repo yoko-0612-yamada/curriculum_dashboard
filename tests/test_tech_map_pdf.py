@@ -232,7 +232,22 @@ class PdfUiTests(TestCase):
         self.ack(a); a.button(key='tm_pdf_generate').click().run()
         self.assertFalse(a.exception)
         self.assertTrue(a.session_state['tech_map_generated_pdf']['data'].startswith(b'%PDF-'))
-        self.assertEqual(len(a.get('download_button')), 1)
+        from .test_map_word import inspect_docx
+        self.assertEqual([button.proto.label for button in a.get('download_button')],
+                         ['TECH MAP PDFをダウンロード', 'Wordをダウンロード'])
+        text, cards = inspect_docx(a.session_state['tech_map_generated_pdf']['word'])
+        self.assertIn('テスト生徒01', text)
+        self.assertEqual(len(cards), 1)
+        self.assertIn('学んだ', cards[0])
+        self.assertIn('2026-11-01', cards[0])
+
+    def test_word_failure_does_not_hide_current_pdf(self):
+        a = self.confirm(); self.ack(a)
+        with patch('map_word_ui.generate_word', side_effect=ValueError('synthetic Word failure')):
+            a.button(key='tm_pdf_generate').click().run()
+        self.assertFalse(a.exception)
+        self.assertEqual([button.proto.label for button in a.get('download_button')], ['TECH MAP PDFをダウンロード'])
+        self.assertTrue(any('Wordを作成できません' in msg.value for msg in a.warning))
 
     def test_generation_failure_no_download(self):
         a = self.confirm(); self.ack(a)
