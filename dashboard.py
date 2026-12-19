@@ -23162,28 +23162,13 @@ elif page == "管理（入力）":
                     _plan.loc[_override_like & _reason_s.str.contains("変更|時間変更", regex=True, na=False), "override_status"] = "変更"
                     _plan.loc[_plan["override_status"] != "", "override_note"] = _plan.loc[_plan["override_status"] != "", "note"]
 
-                    # 月スケジュール本体の行へ戻れる場合だけ、元indexを付ける
-                    def _lookup_monthly_index(_r):
-                        _key = (
-                            str(_r.get("date", "")).strip(),
-                            str(_r.get("student_id", "")).strip(),
-                            normalize_slot(_r.get("slot", "")),
-                        )
-                        return _monthly_index_map.get(_key, "")
-
-                    _plan["__monthly_index"] = _plan.apply(_lookup_monthly_index, axis=1)
-
-                    def _lookup_override_index(_r):
-                        _key = (
-                            str(_r.get("date", "")).strip(),
-                            str(_r.get("student_id", "")).strip(),
-                            normalize_slot(_r.get("slot", "")),
-                        )
-                        return _override_index_map.get(_key, "")
-
-                    _plan["__override_index"] = _plan.apply(
-                        _lookup_override_index, axis=1
-                    )
+                    # 同じキーで月予定と例外予定の元行をそれぞれ照合する。
+                    _edit_keys = [
+                        (str(day).strip(), str(sid).strip(), normalize_slot(slot))
+                        for day, sid, slot in zip(_plan["date"], _plan["student_id"], _plan["slot"])
+                    ]
+                    _plan["__monthly_index"] = [_monthly_index_map.get(key, "") for key in _edit_keys]
+                    _plan["__override_index"] = [_override_index_map.get(key, "") for key in _edit_keys]
                     _calendar_rows.append(_plan)
 
                 if _calendar_rows:
