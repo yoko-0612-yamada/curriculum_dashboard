@@ -1,7 +1,13 @@
 """Monthly counts share date eligibility, preserve history, and never prorate."""
+import builtins
 import datetime as dt
+import io
 import json
+import os
+from pathlib import Path
 import unittest
+from unittest.mock import patch
+
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 from .support import RegressionCase
@@ -223,11 +229,38 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assert_confirmation_ui(at, '未確定', disabled=False)
         self.stage_manual_row(at)
         self.assert_confirmation_ui(at, '未確定', disabled=False)
+        at.button(key='monthly_week_open_2026_10_open_all').click().run()
         warning = next(w.value for w in at.warning if '重複予定あり' in w.value)
 
-        trace = self.click_batch_save(at)
+        # An attendance update just before saving must reach both calendar views.
+        f.write('attendance_log.csv', [
+            dict(student_id='DEMO001', date='2026-10-15', kind='lesson'),
+        ])
+        reads = {f.data / 'monthly_schedule.csv': 0, f.data / 'attendance_log.csv': 0}
+
+        def observe_open(open_file):
+            def count_reads(file, mode='r', *args, **kwargs):
+                if mode.startswith('r') and isinstance(file, (str, os.PathLike)):
+                    path = Path(file)
+                    if path in reads:
+                        reads[path] += 1
+                return open_file(file, mode, *args, **kwargs)
+            return count_reads
+
+        # Path.read_bytes uses io.open, while pandas opens a CSV path via builtins.open.
+        with patch.object(builtins, 'open', observe_open(builtins.open)), patch.object(
+            io, 'open', observe_open(io.open)
+        ):
+            trace = self.click_batch_save(at)
         self.assertCountEqual(trace, ['run', 'save', 'render'])
         self.assertLess(trace.index('save'), trace.index('render'))
+        self.assertEqual({path.name: count for path, count in reads.items()}, {
+            'monthly_schedule.csv': 2, 'attendance_log.csv': 1,
+        })
+        self.assertTrue(any('1コマ｜授業｜✅出席済' in item.value for item in at.markdown))
+        counts = next(item.value for item in at.dataframe if '授業実績回数' in item.value.columns)
+        self.assertEqual(counts['授業実績回数'].tolist(), [1])
+        self.assertIn('2026-10-15', at.session_state['monthly_schedule_edit_df']['date'].tolist())
         self.assertTrue(any('月スケジュールをまとめて保存しました' in message.value for message in at.success))
         self.assertIn(warning, [w.value for w in at.warning])
         self.assert_confirmation_ui(at, '未確定', disabled=False)

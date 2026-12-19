@@ -3451,13 +3451,15 @@ def read_calendar_overrides() -> pd.DataFrame:
 def save_monthly_schedule_with_confirmation(df: pd.DataFrame, confirmed_months=(), *,
                                             corrections=(), expected_signatures=()) -> None:
     """月予定と確定状態を保存する。状態の保存に失敗した場合は月予定を元に戻す。"""
+    from io import BytesIO
+
     state = load_monthly_schedule_confirmation()
     csv_path = Path(MONTHLY_SCHEDULE_CSV)
     state_path = MONTHLY_SCHEDULE_CONFIRMATION_JSON
     old_bytes = csv_path.read_bytes() if csv_path.exists() else None
     old_stat = csv_path.stat() if old_bytes is not None else None
     before = (
-        pd.read_csv(csv_path, dtype=str).fillna("")
+        pd.read_csv(BytesIO(old_bytes), dtype=str).fillna("")
         if old_bytes is not None else pd.DataFrame(columns=MONTHLY_SCHEDULE_COLS)
     )
     months = set(state["confirmed_months"]) | set(confirmed_months)
@@ -23148,7 +23150,8 @@ elif page == "管理（入力）":
 
                 # d206: 出席済みの予定は、月カレンダー上で誤操作しにくいように軽くロックする。
                 # 完全ロックではなく、各所の「修正モード」で解除できる。
-                monthly_attended_keys = build_attended_student_date_keys(load_attendance_log())
+                monthly_attendance = load_attendance_log()
+                monthly_attended_keys = build_attended_student_date_keys(monthly_attendance)
 
                 # =====================================================
                 # d366: 回数確認をこの1か所に統合。カレンダーと同じ有効予定を使う。
@@ -23167,7 +23170,6 @@ elif page == "管理（入力）":
                         "※ 予定回数は予定表、実績回数は attendance_log.csv の授業記録を数えます。自習はどちらの授業回数にも含めません。"
                     )
 
-                    _count_attendance = load_attendance_log().copy()
                     _count_confirmation = load_monthly_schedule_confirmation()
                     _count_contexts = {}
 
@@ -23181,7 +23183,7 @@ elif page == "管理（入力）":
                             )
                             _count_contexts[_key] = monthly_count_data(
                                 _year, _month, students_enrollment_source, _plan, monthly_schedule,
-                                schedule_overrides, _count_attendance, _count_confirmation,
+                                schedule_overrides, monthly_attendance, _count_confirmation,
                             )
                         return _count_contexts[_key]
 
