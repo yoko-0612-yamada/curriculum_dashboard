@@ -23921,11 +23921,20 @@ elif page == "管理（入力）":
                         # 日付見出しとは別に、各コマを1つの横行として描画する。
                         # 各行の高さは最も内容の多い曜日に合わせて自然に広がる。
                         week_slots = set(monthly_slot_options)
-                        for day_date in week:
-                            if day_date.month == target_month:
-                                day_rows = rows_by_date.get(day_date, pd.DataFrame())
-                                if not day_rows.empty:
-                                    week_slots.update(day_rows["slot"].map(normalize_slot))
+                        week_rows_by_day_slot = {}
+                        for day_date in week_target_days:
+                            day_rows = rows_by_date.get(day_date)
+                            if day_rows is None or day_rows.empty:
+                                continue
+                            slot_keys = day_rows["slot"].map(normalize_slot)
+                            # カード選択に使う元の行インデックスと、コマ内の並び順を保つ。
+                            ordered_rows = day_rows.assign(_slot_num=pd.to_numeric(
+                                day_rows["slot"].astype(str).str.extract(r"(\d+)")[0],
+                                errors="coerce",
+                            )).sort_values(["_slot_num", "student_id"], na_position="last")
+                            for slot_key, slot_rows in ordered_rows.groupby(slot_keys, sort=False):
+                                week_slots.add(slot_key)
+                                week_rows_by_day_slot[day_date, slot_key] = slot_rows
 
                         def _calendar_slot_sort_key(value):
                             match = re.search(r"\d+", str(value))
@@ -23948,25 +23957,16 @@ elif page == "管理（入力）":
                             for i, day_date in enumerate(week):
                                 with slot_day_cols[i]:
                                     is_target_month = day_date.month == target_month
-                                    day_rows = rows_by_date.get(day_date, pd.DataFrame()) if is_target_month else pd.DataFrame()
-                                    if day_rows.empty or not day_rows["slot"].map(normalize_slot).eq(week_slot).any():
+                                    slot_rows = week_rows_by_day_slot.get((day_date, week_slot))
+                                    if slot_rows is None:
                                         # 空の曜日も同じ列を確保する。セル内スクロールは設けない。
                                         st.markdown(
                                             '<div aria-label="予定なし" style="min-height:38px;border:1px solid #eee;border-radius:6px;"></div>',
                                             unsafe_allow_html=True,
                                         )
                                     if is_target_month:
-                                        if day_rows is not None and not day_rows.empty:
-                                            _rows = day_rows[
-                                                day_rows["slot"].map(normalize_slot).eq(week_slot)
-                                            ].copy()
-                                            _rows["_slot_num"] = pd.to_numeric(
-                                                _rows["slot"].astype(str).str.extract(r"(\d+)")[0],
-                                                errors="coerce",
-                                            )
-                                            _rows = _rows.sort_values(["_slot_num", "student_id"], na_position="last")
-
-                                            for row_idx, rr in _rows.iterrows():
+                                        if slot_rows is not None:
+                                            for row_idx, rr in slot_rows.iterrows():
                                                 sid = str(rr.get("student_id", "")).strip()
                                                 name = student_name_map_month.get(sid, sid)
                                                 slot = normalize_slot(rr.get("slot", ""))

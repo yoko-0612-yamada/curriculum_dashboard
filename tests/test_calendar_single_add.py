@@ -210,6 +210,63 @@ class CalendarSingleAddUiTests(unittest.TestCase):
         self.assert_app_ok()
         return button.key
 
+    def test_calendar_cards_keep_slot_order_and_open_the_original_rows(self):
+        self.fixture.write("monthly_schedule.csv", [
+            dict(date=day, student_id=student, slot=slot, session_type=kind, reason="通常")
+            for day, student, slot, kind in [
+                ("2026-10-05", "2", "2", "授業"),
+                ("2026-10-06", "03", "2", "授業"),
+                ("2026-10-05", "002", "10", "授業"),
+                ("2026-10-05", "002", "2", "授業"),
+                ("2026-10-19", "03", "2", "授業"),
+                ("2026-10-19", "03", "2", "自習"),
+                ("2026-09-30", "2", "2", "授業"),
+            ]
+        ])
+        schedule_path = self.fixture.data / "monthly_schedule.csv"
+        before = schedule_path.read_bytes()
+        self.app = AppTest.from_file(str(self.fixture.app), default_timeout=40)
+        state = self.app.session_state
+        state["auth_ok"] = True
+        state["page_state"] = "管理（入力）"
+        state["monthly_schedule_year"] = 2026
+        state["monthly_schedule_month"] = 10
+        state["monthly_view_mode_2026_10"] = "📅 編集"
+        for week in range(1, 6):
+            state[f"monthly_week_open_2026_10_{week}"] = week == 2
+        self.app.run()
+        self.assert_app_ok()
+
+        def cards():
+            return [button for button in self.app.button
+                    if str(button.key).startswith("monthly_calendar_pick_")]
+
+        first_week = cards()
+        first_week_names = ["固定A（架空）", "固定B（架空）", "追加C（架空）", "固定A（架空）"]
+        self.assertEqual([card.proto.help for card in first_week],
+                         [f"{name}の予定を選択" for name in first_week_names])
+        self.assertTrue(any("2026-10-19 / 03 / 2コマ" in warning.value for warning in self.app.warning))
+
+        first_week[2].click().run()
+        self.assert_app_ok()
+        self.assertEqual(state["monthly_sidebar_edit_date_2026_10"], date(2026, 10, 6))
+        self.assertEqual(state["monthly_sidebar_edit_slot_2026_10"], "2")
+        self.assertEqual(state["monthly_sidebar_update_target_2026_10"], 1)
+        self.assertTrue(any("予定を編集" in str(dialog.proto) for dialog in self.app.get("dialog")))
+
+        self.app.button(key="monthly_week_open_2026_10_open_all").click().run()
+        self.assert_app_ok()
+        all_weeks = cards()
+        self.assertEqual([card.key for card in all_weeks[:4]], [card.key for card in first_week])
+        self.assertEqual([card.proto.help for card in all_weeks],
+                         [f"{name}の予定を選択" for name in first_week_names + ["追加C（架空）"]])
+        all_weeks[3].click().run()
+        self.assert_app_ok()
+        self.assertEqual(state["monthly_sidebar_edit_date_2026_10"], date(2026, 10, 5))
+        self.assertEqual(state["monthly_sidebar_edit_slot_2026_10"], "10")
+        self.assertEqual(state["monthly_sidebar_update_target_2026_10"], 2)
+        self.assertEqual(schedule_path.read_bytes(), before)
+
     def test_monthly_correction_leaves_other_numeric_student_id_and_history_intact(self):
         target = date(2026, 10, 5)
         self.fixture.write("monthly_schedule.csv", [
