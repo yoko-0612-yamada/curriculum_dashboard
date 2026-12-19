@@ -2649,6 +2649,20 @@ def monthly_count_data(year, month, students_df, plan_df, monthly_df, overrides_
     }
 
 
+def _monthly_reason_summaries(effective_df: pd.DataFrame, label_for_reason) -> dict[str, str]:
+    """有効予定の回数区分を、生徒IDごとに表示順でまとめる。"""
+    if effective_df.empty or "reason" not in effective_df.columns:
+        return {}
+
+    student_ids = effective_df["student_id"].astype(str).str.strip()
+    reasons = effective_df["reason"].fillna("").astype(str).str.strip()
+    labels_by_student = {}
+    for sid, reason in zip(student_ids, reasons):
+        if reason and reason != "通常":
+            labels_by_student.setdefault(sid, set()).add(label_for_reason(reason))
+    return {sid: "、".join(sorted(labels)) for sid, labels in labels_by_student.items()}
+
+
 def _plan_hit_active(plan_df: pd.DataFrame, sid: str, slot: str) -> pd.DataFrame:
     """指定した生徒・コマのうち、現在有効な予定だけを返す。"""
     return _active_plan_rows(_plan_hit(plan_df, sid, slot))
@@ -23235,7 +23249,9 @@ elif page == "管理（入力）":
                         _current_count_context = None
                         st.error(f"回数集計はできません。在籍日付を確認してください: {exc}")
                     else:
-                        check_month = _current_count_context["effective"]
+                        reason_summaries = _monthly_reason_summaries(
+                            _current_count_context["effective"], monthly_reason_summary_label
+                        )
                         lesson_count_map = _current_count_context["planned"]
                         actual_lesson_count_map = _current_count_context["actual"]
                         st.caption(f"月予定の状態：{_current_count_context['state']}。編集中の一覧を集計します（未保存変更を含みます）。")
@@ -23269,17 +23285,6 @@ elif page == "管理（入力）":
                                 diff = f"+{current_count - target_num}回"
                                 sort_key = 1
 
-                            sid_rows = check_month[
-                                check_month["student_id"].astype(str).str.strip() == str(sid).strip()
-                            ].copy()
-                            reason_values = []
-                            if not sid_rows.empty and "reason" in sid_rows.columns:
-                                reason_values = [
-                                    x for x in sid_rows["reason"].fillna("").astype(str).str.strip().tolist()
-                                    if x and x != "通常"
-                                ]
-                            reason_summary = "、".join(sorted(set(monthly_reason_summary_label(x) for x in reason_values)))
-
                             count_rows.append({
                                 "生徒": name,
                                 "予定授業回数": current_count,
@@ -23287,7 +23292,7 @@ elif page == "管理（入力）":
                                 "月回数": target_raw if target_raw else "未設定",
                                 "予定判定": status,
                                 "月回数との差": diff,
-                                "例外区分": reason_summary,
+                                "例外区分": reason_summaries.get(sid, ""),
                                 "_sort": sort_key,
                             })
 
@@ -23383,19 +23388,12 @@ elif page == "管理（入力）":
 
                             def _summarize_count_month(_year, _month):
                                 _context = _count_context_for_month(_year, _month)
-                                _df = _context["effective"]
+                                _reason_summaries = reason_summaries if _context is _current_count_context else (
+                                    _monthly_reason_summaries(_context["effective"], monthly_reason_summary_label)
+                                )
                                 _result = {}
                                 for _sid in sorted(_context["ids"], key=lambda x: _context["names"].get(x, x)):
                                     _count = int(_context["planned"].get(_sid, 0))
-                                    _sid_rows = _df[_df["student_id"].astype(str).str.strip() == _sid].copy()
-
-                                    _reason_values = []
-                                    if not _sid_rows.empty and "reason" in _sid_rows.columns:
-                                        _reason_values = [
-                                            x for x in _sid_rows["reason"].fillna("").astype(str).str.strip().tolist()
-                                            if x and x != "通常"
-                                        ]
-                                    _reason_summary = "、".join(sorted(set(monthly_reason_summary_label(x) for x in _reason_values)))
 
                                     _target_raw = _context["targets"].get(_sid, "")
                                     _status, _diff = _status_and_diff(_count, _target_raw)
@@ -23404,7 +23402,7 @@ elif page == "管理（入力）":
                                         "target": _target_raw if _target_raw else "未設定",
                                         "status": _status,
                                         "diff": _diff,
-                                        "reason": _reason_summary,
+                                        "reason": _reason_summaries.get(_sid, ""),
                                         "state": _context["state"],
                                         "name": _context["names"][_sid],
                                     }

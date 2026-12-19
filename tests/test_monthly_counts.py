@@ -455,6 +455,57 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assertTrue(any('回数集計はできません。在籍日付を確認してください' in error for error in errors))
         self.assertFalse(any('予定授業回数' in item.value.columns for item in at.dataframe))
 
+    def test_reason_labels_remain_separated_by_student_and_month(self):
+        f = self.fixture()
+        f.write('students.csv', [
+            dict(student_id='002', display_name='架空A', is_active='true', number_of_times=3),
+            dict(student_id='2', display_name='架空B', is_active='true', number_of_times=2),
+            dict(student_id='EMPTY', display_name='架空C', is_active='true', number_of_times=0),
+            dict(student_id='OLD', display_name='架空D', is_active='false',
+                 leave_date='2026-09-30', number_of_times=4),
+        ])
+        f.write('monthly_schedule.csv', [
+            dict(student_id=sid, date=day, slot='1', session_type='授業', reason=reason)
+            for sid, day, reason in [
+                ('002', '2026-09-07', '追加授業'),
+                ('002', '2026-10-01', '今月振替'),
+                ('002', '2026-10-02', '前月振替'),
+                ('002', '2026-10-03', ' 今月振替 '),
+                ('002', '2026-10-04', '特別追加'),
+                ('002', '2026-10-05', '通常'),
+                ('002', '2026-10-06', '特典追加'),
+                ('002', '2026-11-07', '自習'),
+                ('2', '2026-10-01', '追加授業'),
+                ('EMPTY', '2026-10-01', ''),
+                ('OLD', '2026-10-03', '確認必要'),
+            ]
+        ])
+        f.write('schedule_overrides.csv', [
+            dict(student_id='002', date='2026-10-06', slot='1', action='キャンセル'),
+        ])
+        f.write('attendance_log.csv', [
+            dict(student_id='OLD', date='2026-10-01', kind='lesson'),
+        ])
+
+        at = self.launch(f)
+        table = next(item.value for item in at.dataframe if '予定授業回数' in item.value.columns)
+        table = table.set_index('生徒')
+        labels = '↑今月振替、↑特別追加(旧)、−前月振替'
+        self.assertEqual(table['例外区分'].to_dict(), {
+            '架空A': labels, '架空B': '↑追加授業', '架空C': '', '架空D': '',
+        })
+        self.assertEqual(table['予定授業回数'].to_dict(), {'架空A': 4, '架空B': 1, '架空C': 1, '架空D': 0})
+        self.assertEqual(table.loc['架空D', '授業実績回数'], 1)
+        self.assertIn('確認が必要：少ない 2人 / 多い 1人 / 月回数未設定 1人',
+                      [warning.value for warning in at.warning])
+
+        self.set_adjacent_comparison(at, True)
+        cross = next(item.value for item in at.dataframe if '回数区分メモ' in item.value.columns)
+        self.assertEqual(cross.set_index('生徒')['回数区分メモ'].to_dict(), {
+            '架空A': f'前月:↑追加授業 / 今月:{labels} / 来月:−自習',
+            '架空B': '今月:↑追加授業', '架空C': '', '架空D': '',
+        })
+
     def test_actual_only_missing_master_confirmed_zero_and_adjacent_history(self):
         f=self.fixture()
         f.write('students.csv',[dict(student_id='OLD',display_name='退会済み',is_active='false',leave_date='2026-09-30',number_of_times='4')])
