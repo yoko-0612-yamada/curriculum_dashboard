@@ -23148,7 +23148,6 @@ elif page == "管理（入力）":
                         continue
 
                     _plan = _plan.copy()
-                    _plan["date_dt"] = pd.to_datetime(_day.isoformat(), errors="coerce")
                     for _c in ["reason", "source", "note", "override_status", "override_note"]:
                         if _c not in _plan.columns:
                             _plan[_c] = ""
