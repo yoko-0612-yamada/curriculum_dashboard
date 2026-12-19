@@ -613,6 +613,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+monthly_schedule_save_requested = st.session_state.pop("monthly_schedule_save_requested", False)
 
 # The isolated entry finishes before legacy navigation, authentication or data I/O.
 _isolated_auth_mode = os.environ.get("LUMAI_AUTH_05C_01_ISOLATED")
@@ -2004,6 +2005,7 @@ SCHEDULE_CORRECTION_LOG_COLS = [
 # [STEP 2026-05] 月単位で確定した予定を保存するCSV（固定スケジュールと当日例外の間の層）
 MONTHLY_SCHEDULE_CSV = DATA_DIR / "monthly_schedule.csv"
 MONTHLY_SCHEDULE_CONFIRMATION_JSON = DATA_DIR / "monthly_schedule_confirmation.json"
+MONTHLY_SCHEDULE_COLS = ["date", "student_id", "slot", "session_type", "reason", "note", "source"]
 
 CURRICULUM_COURSES_CSV = DATA_DIR / "curriculum_courses.csv"
 CURRICULUM_TASKS_CSV = DATA_DIR / "curriculum_tasks.csv"
@@ -3511,6 +3513,91 @@ def save_monthly_schedule_with_confirmation(df: pd.DataFrame, confirmed_months=(
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink()
+
+
+monthly_edit_key = "monthly_schedule_edit_df"
+monthly_dirty_key = "monthly_schedule_edit_dirty"
+monthly_base_signature_key = "monthly_schedule_edit_base_signature"
+monthly_pending_override_cleanup_key = "monthly_schedule_pending_override_cleanup"
+monthly_pending_confirmation_key = "monthly_schedule_pending_confirmation_months"
+
+
+def _calendar_file_signature(paths):
+    try:
+        return tuple(classroom_file_signature(path) for path in paths)
+    except OSError:
+        return None
+
+
+def _monthly_schedule_file_signature():
+    return _calendar_file_signature((MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON))
+
+
+def _normalize_monthly_edit_df(df):
+    out = df.copy() if df is not None else pd.DataFrame()
+    for col in MONTHLY_SCHEDULE_COLS:
+        if col not in out.columns:
+            out[col] = ""
+    return out[MONTHLY_SCHEDULE_COLS].fillna("").reset_index(drop=True)
+
+
+def _request_monthly_schedule_save():
+    # コールバックは要求だけを渡す。認証と読み込みの前には保存しない。
+    st.session_state["monthly_schedule_save_requested"] = True
+
+
+def _save_requested_monthly_schedule(state, students_for_enrollment):
+    section = state.get("pending_admin_section", state.get("admin_section_selector", ""))
+    if section != "🗓️ 月スケジュール" or state.get("direct_seat_view"):
+        return None
+    if not state.get(monthly_dirty_key) or monthly_edit_key not in state:
+        return None
+
+    year = int(state.get("monthly_schedule_year", date.today().year))
+    month = int(state.get("monthly_schedule_month", date.today().month))
+    mode = state.get(f"monthly_view_mode_{year}_{month}", "📅 編集")
+    if mode not in ("📅 編集", "⚙ 生成"):
+        return None
+    if mode == "⚙ 生成":
+        try:
+            student_enrollment_mask(students_for_enrollment, date(year, month, 1))
+        except ValueError as exc:
+            return False, f"月予定を保存できません。在籍日付を確認してください: {exc}"
+
+    current_signature = _monthly_schedule_file_signature()
+    base_signature = state.get(monthly_base_signature_key)
+    if current_signature is None or current_signature != base_signature:
+        return False, (
+            "編集中に月予定または確定状態が別の処理で更新されました。"
+            "安全のため保存していません。"
+            "「編集を破棄」で最新データを読み直してから、"
+            "もう一度変更してください。"
+        )
+
+    edited_monthly = _normalize_monthly_edit_df(state[monthly_edit_key])
+    corrections = state.get(monthly_pending_override_cleanup_key, [])
+    try:
+        correction_signatures = ()
+        if corrections:
+            paths = (MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON,
+                     SCHEDULE_OVERRIDES_CSV, SCHEDULE_CORRECTION_LOG_CSV)
+            signatures = _calendar_file_signature(paths)
+            if signatures is None or signatures[:2] != base_signature:
+                raise OSError("編集中に予定が更新されたか、確認できません。")
+            correction_signatures = tuple(zip(paths, signatures))
+        save_monthly_schedule_with_confirmation(
+            edited_monthly,
+            state.get(monthly_pending_confirmation_key, []),
+            corrections=corrections,
+            expected_signatures=correction_signatures,
+        )
+    except Exception as exc:
+        return False, f"月予定と確定状態を保存できませんでした: {exc}"
+
+    for key in (monthly_edit_key, monthly_dirty_key, monthly_base_signature_key,
+                monthly_pending_override_cleanup_key, monthly_pending_confirmation_key):
+        state.pop(key, None)
+    return True, "月スケジュールをまとめて保存しました。"
 
 
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
@@ -6343,6 +6430,11 @@ timeslots = safe_read_csv(
     stop_on_missing=False,
 )
 
+# 確定後のCSVを通常の読込経路で取得し、そのまま1回の描画で結果を表示する。
+monthly_schedule_save_feedback = None
+if monthly_schedule_save_requested and admin_mode:
+    monthly_schedule_save_feedback = _save_requested_monthly_schedule(st.session_state, students_enrollment_source)
+
 # schedule overrides: optional (today exceptions)
 schedule_overrides = safe_read_csv(
     SCHEDULE_OVERRIDES_CSV,
@@ -6362,7 +6454,6 @@ if not schedule_overrides.empty:
     schedule_overrides["action"] = schedule_overrides["action"].map(normalize_action_value)
 
 # monthly_schedule.csv: 固定スケジュールから生成した「その月の確定予定」
-MONTHLY_SCHEDULE_COLS = ["date", "student_id", "slot", "session_type", "reason", "note", "source"]
 monthly_schedule = safe_read_csv(
     MONTHLY_SCHEDULE_CSV,
     MONTHLY_SCHEDULE_COLS,
@@ -21332,6 +21423,12 @@ elif page == "管理（入力）":
     # ---------------------------
     if admin_section == "🗓️ 月スケジュール":
         st.subheader("🗓️ 月スケジュール")
+        if monthly_schedule_save_feedback is not None:
+            save_succeeded, save_message = monthly_schedule_save_feedback
+            if save_succeeded:
+                st.success(save_message)
+            else:
+                st.error(save_message)
         st.caption("「この日に追加」は授業・自習を1件ずつ保存します。従来の追加・編集・生成反映は「月予定一覧を保存」で確定します。振替・取消・例外予定の編集は操作時に保存されます。")
         st.caption("保存済みの月スケジュールをカレンダー中心に確認・変更し、必要な時は固定スケジュールから生成できます。")
 
@@ -21380,29 +21477,6 @@ elif page == "管理（入力）":
             month_end = dt.date(target_year + 1, 1, 1) - dt.timedelta(days=1)
         else:
             month_end = dt.date(target_year, target_month + 1, 1) - dt.timedelta(days=1)
-
-        # d321: 月スケジュールも「編集して最後に一括保存」方式にする。
-        monthly_edit_key = "monthly_schedule_edit_df"
-        monthly_dirty_key = "monthly_schedule_edit_dirty"
-        monthly_base_signature_key = "monthly_schedule_edit_base_signature"
-        monthly_pending_override_cleanup_key = "monthly_schedule_pending_override_cleanup"
-        monthly_pending_confirmation_key = "monthly_schedule_pending_confirmation_months"
-
-        def _calendar_file_signature(paths):
-            try:
-                return tuple(classroom_file_signature(path) for path in paths)
-            except OSError:
-                return None
-
-        def _monthly_schedule_file_signature():
-            return _calendar_file_signature((MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON))
-
-        def _normalize_monthly_edit_df(df):
-            out = df.copy() if df is not None else pd.DataFrame()
-            for col in MONTHLY_SCHEDULE_COLS:
-                if col not in out.columns:
-                    out[col] = ""
-            return out[MONTHLY_SCHEDULE_COLS].fillna("").reset_index(drop=True)
 
         if not st.session_state.get(monthly_dirty_key, False):
             st.session_state[monthly_edit_key] = _normalize_monthly_edit_df(
@@ -24177,7 +24251,6 @@ elif page == "管理（入力）":
             monthly_has_unsaved = bool(
                 st.session_state.get(monthly_dirty_key, False)
             )
-            save_monthly_batch = False
             discard_monthly_batch = False
 
             if monthly_has_unsaved:
@@ -24208,11 +24281,12 @@ elif page == "管理（入力）":
                     with fixed_status_col:
                         st.markdown("**🟡 月スケジュール：一覧へ反映済み・未保存**")
                     with fixed_save_col:
-                        save_monthly_batch = st.button(
+                        st.button(
                             '💾 月予定一覧を保存',
                             type="primary",
                             use_container_width=True,
                             key="save_monthly_schedule_batch",
+                            on_click=_request_monthly_schedule_save,
                         )
                     with fixed_discard_col:
                         discard_monthly_batch = st.button(
@@ -24226,55 +24300,6 @@ elif page == "管理（入力）":
                     "<div style='height:var(--fixed-save-space, 110px);'></div>",
                     unsafe_allow_html=True,
                 )
-
-            if save_monthly_batch:
-                current_signature = _monthly_schedule_file_signature()
-                base_signature = st.session_state.get(
-                    monthly_base_signature_key
-                )
-
-                if current_signature is None or current_signature != base_signature:
-                    st.error(
-                        "編集中に月予定または確定状態が別の処理で更新されました。"
-                        "安全のため保存していません。"
-                        "「編集を破棄」で最新データを読み直してから、"
-                        "もう一度変更してください。"
-                    )
-                else:
-                    edited_monthly = _normalize_monthly_edit_df(
-                        st.session_state[monthly_edit_key]
-                    )
-                    corrections = st.session_state.get(monthly_pending_override_cleanup_key, [])
-                    try:
-                        correction_signatures = ()
-                        if corrections:
-                            paths = (MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON,
-                                     SCHEDULE_OVERRIDES_CSV, SCHEDULE_CORRECTION_LOG_CSV)
-                            signatures = _calendar_file_signature(paths)
-                            if signatures is None or signatures[:2] != base_signature:
-                                raise OSError("編集中に予定が更新されたか、確認できません。")
-                            correction_signatures = tuple(zip(paths, signatures))
-                        save_monthly_schedule_with_confirmation(
-                            edited_monthly,
-                            st.session_state.get(monthly_pending_confirmation_key, []),
-                            corrections=corrections,
-                            expected_signatures=correction_signatures,
-                        )
-                    except Exception as e:
-                        st.error(f"月予定と確定状態を保存できませんでした: {e}")
-                        st.stop()
-
-                    for key in [
-                        monthly_edit_key,
-                        monthly_dirty_key,
-                        monthly_base_signature_key,
-                        monthly_pending_override_cleanup_key,
-                        monthly_pending_confirmation_key,
-                    ]:
-                        st.session_state.pop(key, None)
-
-                    st.success("月スケジュールをまとめて保存しました。")
-                    st.rerun()
 
             if discard_monthly_batch:
                 for key in [

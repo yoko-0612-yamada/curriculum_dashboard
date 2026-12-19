@@ -69,8 +69,8 @@ class DestinationUiTests(unittest.TestCase):
         # AppTest performs a full rerun on dialog form submission. Keep only
         # this temporary copy's dialog open to exercise its unchanged submit body.
         source=f.app.read_text()
-        source=source.replace('            if save_monthly_batch:',
-                              '            _open_monthly_add_dialog()\n            if save_monthly_batch:',1)
+        source=source.replace('            if discard_monthly_batch:',
+                              '            _open_monthly_add_dialog()\n            if discard_monthly_batch:',1)
         f.app.write_text(source)
         at=AppTest.from_file(str(f.app),default_timeout=40)
         for k,v in dict(auth_ok=True,page_state='管理（入力）',monthly_schedule_year=2026,monthly_schedule_month=11).items():at.session_state[k]=v

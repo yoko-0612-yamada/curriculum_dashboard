@@ -11,8 +11,8 @@ class CalendarAddCandidatesTests(unittest.TestCase):
         f=fixtures.ProgressUiTests();f.setUp();self.addCleanup(f.doCleanups)
         f.write('students.csv',rows)
         # Keep the dialog open across full AppTest reruns (real UI uses dialog reruns).
-        source=f.app.read_text().replace('            if save_monthly_batch:',
-            '            _open_monthly_add_dialog()\n            if save_monthly_batch:',1)
+        source=f.app.read_text().replace('            if discard_monthly_batch:',
+            '            _open_monthly_add_dialog()\n            if discard_monthly_batch:',1)
         f.app.write_text(source)
         at=AppTest.from_file(str(f.app),default_timeout=40)
         for k,v in dict(auth_ok=True,page_state='管理（入力）',monthly_schedule_year=2026,monthly_schedule_month=10,monthly_add_date_2026_10=date(2026,10,10)).items():at.session_state[k]=v

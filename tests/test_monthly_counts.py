@@ -117,6 +117,45 @@ class MonthlyCountUiTests(unittest.TestCase):
             + anchor
         )), encoding='utf-8')
 
+    def observe_batch_save(self, f):
+        # Trace the actual save and first calendar render in the isolated app copy.
+        anchor = 'def build_daily_plan_for_date('
+        source = f.app.read_text(encoding='utf-8')
+        self.assertEqual(source.count(anchor), 1)
+        f.app.write_text(source.replace(anchor, (
+            'st.session_state.setdefault("test_monthly_save_trace", []).append("run")\n'
+            '_original_save_monthly_batch = save_monthly_schedule_with_confirmation\n'
+            'def save_monthly_schedule_with_confirmation(*args, **kwargs):\n'
+            '    st.session_state["test_monthly_save_trace"].append("save")\n'
+            '    if st.session_state.get("test_monthly_save_failure", False):\n'
+            '        raise OSError("合成書込エラー")\n'
+            '    return _original_save_monthly_batch(*args, **kwargs)\n\n'
+            '_original_prepare_monthly = prepare_monthly_calendar_days\n'
+            'def prepare_monthly_calendar_days(*args, **kwargs):\n'
+            '    st.session_state["test_monthly_save_trace"].append("render")\n'
+            '    return _original_prepare_monthly(*args, **kwargs)\n\n\n'
+            + anchor
+        )), encoding='utf-8')
+
+    def stage_manual_row(self, at):
+        # AppTest reruns the script, so stage at the dialog's existing handoff.
+        existing = at.session_state['monthly_schedule_edit_df']
+        added = pd.DataFrame([
+            dict(student_id='DEMO001', date='2026-10-15', slot='1', session_type='授業', reason='通常'),
+        ]).reindex(columns=existing.columns, fill_value='')
+        staged = pd.concat([existing, added], ignore_index=True)
+        at.session_state['monthly_schedule_edit_df'] = staged
+        at.session_state['monthly_schedule_edit_dirty'] = True
+        at.run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        return staged
+
+    def click_batch_save(self, at):
+        at.session_state['test_monthly_save_trace'] = []
+        at.button(key='save_monthly_schedule_batch').click().run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        return at.session_state['test_monthly_save_trace']
+
     def test_empty_month_confirmation_waits_for_batch_save(self):
         f = self.fixture()
         f.write('student_schedule.csv', [
@@ -141,6 +180,7 @@ class MonthlyCountUiTests(unittest.TestCase):
 
     def test_generation_stages_confirmation_without_separate_click(self):
         f = self.fixture()
+        self.observe_batch_save(f)
         f.write('student_schedule.csv', [
             dict(student_id='DEMO001', weekday='月', slot='1', session_type='授業', week_pattern='毎週')
         ])
@@ -160,7 +200,7 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assertEqual((csv.read_bytes(), csv.stat().st_mtime_ns), before)
         self.assertFalse(confirmation.exists())
 
-        at.button(key='save_monthly_schedule_batch').click().run()
+        self.assertCountEqual(self.click_batch_save(at), ['run', 'save'])
         self.assert_confirmation_ui(at, '確定済み（保存済み）', disabled=True)
         pd.testing.assert_frame_equal(
             pd.read_csv(csv, dtype=str, keep_default_na=False), staged, check_dtype=False
@@ -174,24 +214,85 @@ class MonthlyCountUiTests(unittest.TestCase):
 
     def test_saving_manual_rows_confirms_only_the_changed_day(self):
         f = self.fixture()
+        self.observe_batch_save(f)
+        f.write('monthly_schedule.csv', [
+            dict(student_id='DEMO001', date='2026-10-09', slot='2', session_type=kind, reason='通常')
+            for kind in ('授業', '自習')
+        ])
         at = self.launch_from_calendar(f)
         self.assert_confirmation_ui(at, '未確定', disabled=False)
-        # Stage a manual row at the dialog's handoff since AppTest reruns the entire script.
-        staged = at.session_state['monthly_schedule_edit_df']
-        at.session_state['monthly_schedule_edit_df'] = pd.DataFrame([
-            dict(student_id='DEMO001', date='2026-10-15', slot='1', session_type='授業', reason='通常')
-        ]).reindex(columns=staged.columns, fill_value='')
-        at.session_state['monthly_schedule_edit_dirty'] = True
-        at.run()
+        self.stage_manual_row(at)
         self.assert_confirmation_ui(at, '未確定', disabled=False)
+        warning = next(w.value for w in at.warning if '重複予定あり' in w.value)
 
-        at.button(key='save_monthly_schedule_batch').click().run()
+        trace = self.click_batch_save(at)
+        self.assertCountEqual(trace, ['run', 'save', 'render'])
+        self.assertLess(trace.index('save'), trace.index('render'))
+        self.assertTrue(any('月スケジュールをまとめて保存しました' in message.value for message in at.success))
+        self.assertIn(warning, [w.value for w in at.warning])
         self.assert_confirmation_ui(at, '未確定', disabled=False)
         confirmation = json.loads((f.data / 'monthly_schedule_confirmation.json').read_text())
         self.assertEqual(confirmation['confirmed_months'], [])
         self.assertEqual(confirmation['confirmed_dates'], ['2026-10-15'])
         rows = pd.read_csv(f.data / 'monthly_schedule.csv', dtype=str)
-        self.assertEqual(rows['date'].tolist(), ['2026-10-15'])
+        self.assertEqual(rows['date'].tolist(), ['2026-10-09', '2026-10-09', '2026-10-15'])
+
+    def test_month_batch_conflict_preserves_draft_and_changed_files(self):
+        for changed in ('monthly_schedule.csv', 'monthly_schedule_confirmation.json'):
+            with self.subTest(changed):
+                f = self.fixture()
+                self.observe_batch_save(f)
+                at = self.launch(f)
+                staged = self.stage_manual_row(at)
+                csv = f.data / 'monthly_schedule.csv'
+                confirmation = f.data / 'monthly_schedule_confirmation.json'
+                if changed == 'monthly_schedule.csv':
+                    f.write(changed, [dict(student_id='DEMO001', date='2026-10-27', slot='2', session_type='授業')])
+                else:
+                    confirmation.write_text(json.dumps({
+                        'version': 1, 'confirmed_months': ['2026-09'], 'confirmed_dates': [],
+                    }))
+                current = {p: p.read_bytes() if p.exists() else None for p in (csv, confirmation)}
+
+                self.assertCountEqual(self.click_batch_save(at), ['run', 'render'])
+                self.assertTrue(any('別の処理で更新' in message.value for message in at.error))
+                self.assertEqual({p: p.read_bytes() if p.exists() else None for p in current}, current)
+                pd.testing.assert_frame_equal(at.session_state['monthly_schedule_edit_df'], staged)
+                self.assertTrue(at.session_state['monthly_schedule_edit_dirty'])
+                self.assertFalse(at.button(key='save_monthly_schedule_batch').disabled)
+
+    def test_month_batch_failure_preserves_draft_and_allows_retry(self):
+        f = self.fixture()
+        self.observe_batch_save(f)
+        at = self.launch(f)
+        at.button(key='confirm_month_2026-10').click().run()
+        staged = self.stage_manual_row(at)
+        csv = f.data / 'monthly_schedule.csv'
+        confirmation = f.data / 'monthly_schedule_confirmation.json'
+        before_csv = csv.read_bytes()
+        self.assertFalse(confirmation.exists())
+
+        at.session_state['test_monthly_save_failure'] = True
+        trace = self.click_batch_save(at)
+        self.assertCountEqual(trace, ['run', 'save', 'render'])
+        self.assertLess(trace.index('save'), trace.index('render'))
+        self.assertTrue(any('合成書込エラー' in message.value for message in at.error))
+        self.assertEqual(csv.read_bytes(), before_csv)
+        self.assertFalse(confirmation.exists())
+        pd.testing.assert_frame_equal(at.session_state['monthly_schedule_edit_df'], staged)
+        self.assertTrue(at.session_state['monthly_schedule_edit_dirty'])
+        self.assert_confirmation_ui(at, '確定待ち（未保存）', disabled=True)
+        self.assertFalse(at.button(key='save_monthly_schedule_batch').disabled)
+
+        at.session_state['test_monthly_save_failure'] = False
+        trace = self.click_batch_save(at)
+        self.assertCountEqual(trace, ['run', 'save', 'render'])
+        self.assertLess(trace.index('save'), trace.index('render'))
+        self.assert_confirmation_ui(at, '確定済み（保存済み）', disabled=True)
+        pd.testing.assert_frame_equal(
+            pd.read_csv(csv, dtype=str, keep_default_na=False), staged, check_dtype=False
+        )
+        self.assertEqual(json.loads(confirmation.read_text())['confirmed_months'], ['2026-10'])
 
     def test_main_cross_and_generation_share_counts_and_targets(self):
         f=self.fixture()
