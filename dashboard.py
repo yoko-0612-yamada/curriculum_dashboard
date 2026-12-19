@@ -21277,7 +21277,7 @@ elif page == "管理（入力）":
     # ---------------------------
     if admin_section == "🗓️ 月スケジュール":
         st.subheader("🗓️ 月スケジュール")
-        st.caption("「この日に追加」は授業1件をその場で保存します。従来の追加・編集・生成反映は「月予定一覧を保存」で確定します。振替・取消・例外予定の編集は操作時に保存されます。")
+        st.caption("「この日に追加」は授業・自習を1件ずつ保存します。従来の追加・編集・生成反映は「月予定一覧を保存」で確定します。振替・取消・例外予定の編集は操作時に保存されます。")
         st.caption("保存済みの月スケジュールをカレンダー中心に確認・変更し、必要な時は固定スケジュールから生成できます。")
 
         def _carry_monthly_highlight(previous_year, previous_month):
@@ -22516,7 +22516,7 @@ elif page == "管理（入力）":
                         return
                     if not _instant_calendar_save_ready():
                         return
-                    st.markdown(f"**{target_day:%Y/%m/%d} の授業**")
+                    st.markdown(f"**{target_day:%Y/%m/%d} の予定**")
                     try:
                         enrolled = student_enrollment_mask(students_enrollment_source, target_day)
                     except ValueError as exc:
@@ -22531,8 +22531,10 @@ elif page == "管理（入力）":
                     day_slot_labels = build_slot_label_map(day_slots)
                     slot_choices = [str(value) for value in sorted(day_slot_labels)] or monthly_slot_options
                     day_key = target_day.isoformat()
+                    opening = st.session_state.get("monthly_single_add_opening", 0)
 
-                    with st.form(f"monthly_single_add_{day_key}"):
+                    with st.form(f"monthly_single_add_{day_key}_{opening}"):
+                        session_type = st.radio("種別", ["授業", "自習"], horizontal=True)
                         student_id = st.selectbox(
                             "追加する生徒", student_ids, index=None,
                             format_func=lambda sid: monthly_student_label_map.get(sid, sid),
@@ -22556,7 +22558,7 @@ elif page == "管理（入力）":
                         )
                         addition = upsert_schedule_override_row(
                             pd.DataFrame(), student_id=student_id, d=target_day, slot=slot,
-                            action="追加", session_type="授業", note="月カレンダー：この日に追加",
+                            action="追加", session_type=session_type, note="月カレンダー：この日に追加",
                         )
                         if not _instant_calendar_save_ready():
                             return
@@ -22569,7 +22571,7 @@ elif page == "管理（入力）":
                     except Exception as exc:
                         st.error(f"予定を保存できませんでした：{exc}")
                         return
-                    st.session_state["monthly_single_saved_date"] = day_key
+                    st.session_state["monthly_single_saved_plan"] = (day_key, session_type)
                     st.rerun()
 
                 @st.dialog("新しい予定を追加")
@@ -22753,8 +22755,9 @@ elif page == "管理（入力）":
                     )
 
             with monthly_cal_col:
-                if saved_day := st.session_state.pop("monthly_single_saved_date", None):
-                    st.success(f"{saved_day} の授業を1件保存しました。")
+                if saved_plan := st.session_state.pop("monthly_single_saved_plan", None):
+                    saved_day, saved_type = saved_plan
+                    st.success(f"{saved_day} の{saved_type}を1件保存しました。")
                 # =====================================================
                 # 🗓️ 月スケジュール カレンダー表示（試験版）
                 # =====================================================
@@ -23520,7 +23523,7 @@ elif page == "管理（入力）":
                 # iPad用コンパクト表示は、現在の統一レイアウトと差がなくなったため廃止。
                 # 端末に関係なく、同じカレンダー表示を使用する。
                 st.caption(
-                    "日付の下の「この日に追加」で授業を1件登録できます。"
+                    "日付の下の「この日に追加」で授業・自習を1件登録できます。"
                     "登録済みの予定を押すと編集画面が開きます。"
                 )
 
@@ -23728,6 +23731,10 @@ elif page == "管理（入力）":
                                     key=f"monthly_open_add_for_day_{day_date.isoformat()}",
                                     use_container_width=True,
                                 ):
+                                    # 同じ日付でも、新しく開いたフォームは授業から始める。
+                                    st.session_state["monthly_single_add_opening"] = (
+                                        st.session_state.get("monthly_single_add_opening", 0) + 1
+                                    )
                                     _open_daily_calendar_add_dialog(day_date)
 
                         # 日付見出しとは別に、各コマを1つの横行として描画する。
@@ -24099,12 +24106,8 @@ elif page == "管理（入力）":
             )
             save_monthly_batch = False
             discard_monthly_batch = False
-            open_monthly_add_from_fixed = None
 
-            # d392: 編集画面では「新しい予定」も固定バーへ配置。
-            # カレンダー下部を確認している途中でも、上へ戻らず追加できる。
-            # 未保存変更がある場合は、同じ固定バーに保存・破棄も並べる。
-            if monthly_view_mode == "📅 編集" or monthly_has_unsaved:
+            if monthly_has_unsaved:
                 st.markdown(
                     """
                     <style>
@@ -24127,95 +24130,29 @@ elif page == "管理（入力）":
                     unsafe_allow_html=True,
                 )
 
-                with st.container(
-                    key="monthly_fixed_save_bar"
-                ):
-                    if monthly_view_mode == "📅 編集":
-                        if monthly_has_unsaved:
-                            (
-                                fixed_status_col,
-                                fixed_lesson_col,
-                                fixed_selfstudy_col,
-                                fixed_save_col,
-                                fixed_discard_col,
-                            ) = st.columns([2.0, 1.2, 1.2, 1.35, 0.95])
-                        else:
-                            fixed_status_col, fixed_lesson_col, fixed_selfstudy_col = st.columns([3.4, 1.4, 1.4])
-
-                        with fixed_status_col:
-                            if monthly_has_unsaved:
-                                st.markdown(
-                                    "**🟡 月スケジュール：一覧へ反映済み・未保存**"
-                                )
-                            else:
-                                st.markdown(
-                                    "**📅 月スケジュール編集中**"
-                                )
-
-                        for add_col, add_type in [
-                            (fixed_lesson_col, "授業"),
-                            (fixed_selfstudy_col, "自習"),
-                        ]:
-                            with add_col:
-                                if st.button(
-                                    f"{add_type}を追加",
-                                    type=("secondary" if monthly_has_unsaved else "primary"),
-                                    use_container_width=True,
-                                    key=(
-                                        f"monthly_open_add_dialog_fixed_{add_type}_"
-                                        f"{target_year}_{target_month}"
-                                    ),
-                                ):
-                                    open_monthly_add_from_fixed = add_type
-
-                        if monthly_has_unsaved:
-                            with fixed_save_col:
-                                save_monthly_batch = st.button(
-                                    '💾 月予定一覧を保存',
-                                    type="primary",
-                                    use_container_width=True,
-                                    key="save_monthly_schedule_batch",
-                                )
-                            with fixed_discard_col:
-                                discard_monthly_batch = st.button(
-                                    '↩ 月予定一覧の未保存変更を破棄',
-                                    use_container_width=True,
-                                    key="discard_monthly_schedule_batch",
-                                )
-                    else:
-                        fixed_status_col, fixed_save_col, fixed_discard_col = (
-                            st.columns([2.2, 1.4, 1.0])
+                with st.container(key="monthly_fixed_save_bar"):
+                    fixed_status_col, fixed_save_col, fixed_discard_col = st.columns([2.2, 1.4, 1.0])
+                    with fixed_status_col:
+                        st.markdown("**🟡 月スケジュール：一覧へ反映済み・未保存**")
+                    with fixed_save_col:
+                        save_monthly_batch = st.button(
+                            '💾 月予定一覧を保存',
+                            type="primary",
+                            use_container_width=True,
+                            key="save_monthly_schedule_batch",
                         )
-                        with fixed_status_col:
-                            st.markdown(
-                                "**🟡 月スケジュール：一覧へ反映済み・未保存**"
-                            )
-                        with fixed_save_col:
-                            save_monthly_batch = st.button(
-                                '💾 月予定一覧を保存',
-                                type="primary",
-                                use_container_width=True,
-                                key="save_monthly_schedule_batch",
-                            )
-                        with fixed_discard_col:
-                            discard_monthly_batch = st.button(
-                                '↩ 月予定一覧の未保存変更を破棄',
-                                use_container_width=True,
-                                key="discard_monthly_schedule_batch",
-                            )
+                    with fixed_discard_col:
+                        discard_monthly_batch = st.button(
+                            '↩ 月予定一覧の未保存変更を破棄',
+                            use_container_width=True,
+                            key="discard_monthly_schedule_batch",
+                        )
 
                 # 固定バーで最下部が隠れないための余白
                 st.markdown(
                     "<div style='height:var(--fixed-save-space, 110px);'></div>",
                     unsafe_allow_html=True,
                 )
-
-            if open_monthly_add_from_fixed:
-                # 入口を押すたびに種別を指定し、前回の選択値を引き継がない。
-                st.session_state[
-                    f"monthly_add_type_{target_year}_{target_month}"
-                ] = open_monthly_add_from_fixed
-                _open_monthly_add_dialog()
 
             if save_monthly_batch:
                 current_signature = _monthly_schedule_file_signature()

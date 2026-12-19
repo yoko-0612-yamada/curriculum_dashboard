@@ -89,7 +89,8 @@ class CalendarUniquenessUiTests(unittest.TestCase):
         f.write('monthly_schedule.csv',rows)
         source=f.app.read_text()
         if not edit:
-            source=source.replace('            if open_monthly_add_from_fixed:', '            if True:\n                open_monthly_add_from_fixed = "授業"',1)
+            source=source.replace('            if save_monthly_batch:',
+                                  '            _open_monthly_add_dialog()\n            if save_monthly_batch:',1)
             f.app.write_text(source)
         at=AppTest.from_file(str(f.app),default_timeout=40)
         for k,v in dict(auth_ok=True,page_state='管理（入力）',monthly_schedule_year=2026,monthly_schedule_month=10).items():at.session_state[k]=v
@@ -110,8 +111,8 @@ class CalendarUniquenessUiTests(unittest.TestCase):
     def test_calendar_existing_type_edit_and_move_conflict(self):
         f,at=self.fixture(edit=True)
         source=f.app.read_text()
-        source=source.replace('            if open_monthly_add_from_fixed:',
-            '            if True:\n                _open_monthly_edit_dialog()\n            if open_monthly_add_from_fixed:',1)
+        source=source.replace('            if save_monthly_batch:',
+            '            _open_monthly_edit_dialog()\n            if save_monthly_batch:',1)
         f.app.write_text(source)
         # Force the selected monthly row in the temporary AppTest copy only.
         at=AppTest.from_file(str(f.app),default_timeout=40)

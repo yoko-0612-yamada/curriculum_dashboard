@@ -129,6 +129,7 @@ class CalendarSingleAddUiTests(unittest.TestCase):
         self.app.button(key=key).click().run()
         self.assert_app_ok()
         self.assertTrue(any("この日に追加" in str(dialog.proto) for dialog in self.app.get("dialog")))
+        self.assertEqual(self.daily_kind().value, "授業")
         self.submit_daily_add(key)
 
         self.assertEqual({path: path.read_bytes() for path in preserved_files}, before)
@@ -138,6 +139,7 @@ class CalendarSingleAddUiTests(unittest.TestCase):
             (today.isoformat(), "03", "2"), (other_day.isoformat(), "002", "1"),
         })
         self.assertEqual(rows.loc[(other_day.isoformat(), "002", "1"), "note"], "別日の既存予定")
+        self.assertEqual(rows.loc[(today.isoformat(), "03", "2"), "session_type"], "授業")
         override_path = self.fixture.data / "schedule_overrides.csv"
         after = override_path.read_bytes()
         self.app.button(key=key).click().run()
@@ -149,10 +151,54 @@ class CalendarSingleAddUiTests(unittest.TestCase):
         controls = {button.key for button in self.app.button}
         self.assertTrue({f"att_save_{today.isoformat()}_{sid}" for sid in ["002", "2", "03"]} <= controls)
 
+    def test_self_study_on_the_chosen_day_is_not_counted_as_a_lesson(self):
+        target = date(2026, 10, 5)
+        key = f"monthly_open_add_for_day_{target.isoformat()}"
+        self.fixture.write("monthly_schedule.csv", [
+            dict(date=target.isoformat(), student_id="03", slot="1", session_type="授業", reason="通常"),
+        ])
+        self.launch(target)
+        self.assertFalse({"授業を追加", "自習を追加"} & {button.label for button in self.app.button})
+
+        self.app.button(key=key).click().run()
+        self.assert_app_ok()
+        self.assertTrue(any("2026/10/05 の予定" in item.value for item in self.app.markdown))
+        self.assertEqual(self.daily_kind().options, ["授業", "自習"])
+        self.assertEqual(self.daily_kind().value, "授業")
+        self.daily_kind().set_value("自習")
+        self.submit_daily_add(key)
+
+        saved = self.csv("schedule_overrides.csv")
+        self.assertEqual(saved[["date", "student_id", "slot", "session_type"]].to_dict("records"), [
+            dict(date=target.isoformat(), student_id="03", slot="2", session_type="自習"),
+        ])
+        self.assertTrue(any("授業1 / 自習1" in toggle.label for toggle in self.app.toggle))
+        counts = next(item.value for item in self.app.dataframe if "予定授業回数" in item.value).set_index("生徒")
+        self.assertEqual(counts.loc["追加C（架空）", "予定授業回数"], 1)
+
+        override_path = self.fixture.data / "schedule_overrides.csv"
+        before = override_path.read_bytes()
+        self.app.button(key=key).click().run()
+        self.assert_app_ok()
+        self.assertEqual(self.daily_kind().value, "授業")
+        self.submit_daily_add(key)
+        self.assertTrue(any("重複" in error.value for error in self.app.error))
+        self.assertEqual(override_path.read_bytes(), before)
+
+        upper = self.app.button(key="monthly_open_add_dialog_2026_10")
+        self.assertIn("新しい予定", upper.label)
+        upper.click().run()
+        self.assert_app_ok()
+        self.assertTrue(any("新規予定を一覧へ追加" in button.label for button in self.app.button))
+
+    def daily_kind(self):
+        return next(w for w in self.app.radio if w.label == "種別")
+
     def submit_daily_add(self, button_key):
         next(w for w in self.app.selectbox if w.label == "追加する生徒").set_value("03")
         next(w for w in self.app.selectbox if w.label == "追加するコマ").set_value("2")
-        # AppTest reruns the script rather than the dialog fragment.
+        # Keep the same form identity when AppTest simulates the fragment by rerunning the whole script.
+        self.app.session_state["monthly_single_add_opening"] -= 1
         self.app.button(key=button_key).click()
         next(w for w in self.app.button if w.label == "この1件を保存").click().run()
         self.assert_app_ok()
@@ -214,6 +260,9 @@ class CalendarSingleAddUiTests(unittest.TestCase):
         next(w for w in self.app.button if "変更を反映" in w.label).click().run()
         self.assert_app_ok()
         self.assertEqual(self.app.session_state["monthly_schedule_edit_df"]["slot"].tolist(), ["2"])
+        self.assertFalse({"授業を追加", "自習を追加"} & {button.label for button in self.app.button})
+        self.assertFalse(self.app.button(key="save_monthly_schedule_batch").disabled)
+        self.assertFalse(self.app.button(key="discard_monthly_schedule_batch").disabled)
 
         key = self.pick_monthly_row("固定B")
         self.attempt_transfer(key, target + timedelta(days=1))

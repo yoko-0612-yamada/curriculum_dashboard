@@ -11,12 +11,13 @@ class CalendarAddCandidatesTests(unittest.TestCase):
         f=fixtures.ProgressUiTests();f.setUp();self.addCleanup(f.doCleanups)
         f.write('students.csv',rows)
         # Keep the dialog open across full AppTest reruns (real UI uses dialog reruns).
-        source=f.app.read_text().replace('            if open_monthly_add_from_fixed:',
-            f'            if True:\n                open_monthly_add_from_fixed = {entry!r}',1)
+        source=f.app.read_text().replace('            if save_monthly_batch:',
+            '            _open_monthly_add_dialog()\n            if save_monthly_batch:',1)
         f.app.write_text(source)
         at=AppTest.from_file(str(f.app),default_timeout=40)
         for k,v in dict(auth_ok=True,page_state='管理（入力）',monthly_schedule_year=2026,monthly_schedule_month=10,monthly_add_date_2026_10=date(2026,10,10)).items():at.session_state[k]=v
         at.session_state['monthly_view_mode_2026_10']='📅 編集'
+        at.session_state['monthly_add_type_2026_10']=entry
         at.run();self.assertFalse(at.exception,[e.message for e in at.exception])
         return f,at
 
@@ -66,7 +67,4 @@ class CalendarAddCandidatesTests(unittest.TestCase):
         self.assertIn('require_schedule_destination',calls)
         source=ast.get_source_segment(APP.read_text(),dialog)
         self.assertLess(source.index('add_date ='),source.index('with st.form'))
-        self.assertIn('monthly_open_add_dialog_fixed_{add_type}',APP.read_text())
         self.assertIn('"➕ 新しい予定"',APP.read_text())
-        self.assertIn('(fixed_lesson_col, "授業")',APP.read_text())
-        self.assertIn('(fixed_selfstudy_col, "自習")',APP.read_text())
