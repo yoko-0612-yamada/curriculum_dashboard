@@ -1,5 +1,6 @@
 """Read and update only the selected student's seats for the preparation card."""
 
+from collections import defaultdict
 import re
 
 import pandas as pd
@@ -55,6 +56,30 @@ def preparation_seat_occupants(saved, *, day, normalize_slot):
         if student_id:
             occupants.setdefault((slot, seat_no), []).append(student_id)
     return occupants
+
+
+def available_basic_seats_by_student(default_seats, plan, eligible_ids, occupants, *, normalize_slot):
+    """Find free basic seats claimed by just one scheduled student per slot."""
+    defaults = defaultdict(set)
+    for sid, seat in default_seats[["student_id", "default_seat_no"]].itertuples(index=False, name=None):
+        defaults[sid].add(_seat_number(seat))
+    valid_seats = set(PREPARATION_SEAT_NUMBERS)
+    basic_by_student = {
+        sid: next(iter(seats)) for sid, seats in defaults.items()
+        if sid in eligible_ids and len(seats) == 1 and seats <= valid_seats
+    }
+    claims = defaultdict(set)
+    for sid, raw_slot in plan[["student_id", "slot"]].itertuples(index=False, name=None):
+        seat = basic_by_student.get(sid)
+        if seat:
+            slot = normalize_slot(raw_slot)
+            if slot in PREPARATION_SEAT_SLOTS and not occupants.get((slot, seat)):
+                claims[slot, seat].add(sid)
+    available = defaultdict(dict)
+    for (slot, seat), students in claims.items():
+        if len(students) == 1:
+            available[next(iter(students))][slot] = seat
+    return available
 
 
 def apply_preparation_seat_choices(saved, *, day, student_id, choices, normalize_slot):

@@ -124,6 +124,100 @@ class PreparationSeatUiTests(unittest.TestCase):
     def saved_preparation(self):
         return self.fixture.read_csv("preparation_log.csv")
 
+    def basic_seats(self, *students_and_seats):
+        self.records.write("default_seats.csv", [
+            dict(student_id=student, default_seat_no=seat) for student, seat in students_and_seats
+        ])
+
+    def test_preparation_prefers_saved_seat_then_saves_the_confirmed_basic_and_manual_choices(self):
+        self.plans(("002", "1"), ("002", "2"), ("002", "3"), ("002", "4"), ("2", "1"))
+        self.basic_seats(("002", "4"), ("2", "2"))
+        self.records.write("seat_assignments.csv", [self.seat_row("002", "1", "1", note="既存メモ")])
+        before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv", "default_seats.csv")
+
+        app = self.launch("出席")
+        self.assertEqual([self.seat(app, slot).value for slot in ("1", "2", "3", "4")], ["1", "4", "4", "4"])
+        self.assertEqual(self.seat(app, "1", sid="2").value, "2")
+        self.assertEqual(self.fixture.snapshot(*before), before)
+
+        self.seat(app, "2").set_value("5").run()
+        self.seat(app, "3").set_value("").run()
+        app.run()
+        self.assert_app(app)
+        self.assertEqual([self.seat(app, slot).value for slot in ("1", "2", "3", "4")], ["1", "5", "", "4"])
+        self.assertEqual(self.fixture.snapshot(*before), before)
+
+        self.prep(app).check().run()
+        self.assert_app(app)
+        self.assertTrue(self.prep(app).value)
+        self.assertEqual(self.seat(app, "3").value, "")
+        self.assertEqual(
+            self.saved_seats()[["student_id", "slot", "seat_no", "note"]].values.tolist(),
+            [["002", "1", "1", "既存メモ"], ["002", "2", "5", ""], ["002", "4", "4", ""]],
+        )
+        self.assertEqual(set(self.saved_preparation()["slot"]), {"1", "2", "3", "4"})
+        self.assertEqual(self.fixture.snapshot("default_seats.csv")["default_seats.csv"], before["default_seats.csv"])
+
+    def test_shared_occupied_and_reserved_basic_seats_do_not_prefill(self):
+        self.plans(("002", "1"), ("002", "2"), ("002", "3"), ("002", "4"), ("2", "1"), ("2", "2"))
+        self.basic_seats(("002", "3"), ("2", "3"))
+        self.records.write("seat_assignments.csv", [
+            self.seat_row("2", "2", "2"),
+            self.seat_row("2", "3", "3"),
+            self.seat_row("__RESERVED__", "4", "3"),
+        ])
+        before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv")
+
+        app = self.launch("出席")
+        self.assertEqual([self.seat(app, slot).value for slot in ("1", "2", "3", "4")], ["", "", "", ""])
+        self.assertEqual(self.seat(app, "1", sid="2").value, "")
+        self.assertEqual(self.seat(app, "2", sid="2").value, "2")
+        self.assertIn("席3", self.seat(app, "1").options)
+        self.assertNotIn("席3", self.seat(app, "3").options)
+        self.assertNotIn("席3", self.seat(app, "4").options)
+        self.assertEqual(self.fixture.snapshot(*before), before)
+
+    def test_basic_seat_is_available_in_another_slot_and_canceled_lessons_do_not_compete(self):
+        self.plans(("002", "1"), ("2", "1"), ("2", "2"))
+        self.basic_seats(("002", "3"), ("2", "3"))
+        self.records.write("schedule_overrides.csv", [
+            dict(date=self.day, student_id="2", slot="1", action="キャンセル", note="架空の取消"),
+        ])
+        self.records.write("preparation_log.csv", [
+            dict(date=self.day, student_id="002", slot="1", prepared="true"),
+        ])
+        before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv", "schedule_overrides.csv")
+
+        app = self.launch("出席")
+        self.assertTrue(self.prep(app).value)
+        self.assertEqual(self.seat(app, "1").value, "3")
+        self.assertEqual(self.seat(app, "2", sid="2").value, "3")
+        self.assertNotIn(f"prep_seat_{self.day}_2_1", {widget.key for widget in app.selectbox})
+        self.assertNotIn(f"prep_seat_save_{self.day}_002", {widget.key for widget in app.button})
+        app.run()
+        self.assert_app(app)
+        self.assertEqual(self.fixture.snapshot(*before), before)
+
+    def test_changed_basic_seat_requires_review_before_preparation_can_save_it(self):
+        self.plans(("002", "1"))
+        self.basic_seats(("002", "3"))
+        app = self.launch("出席")
+        self.assertEqual(self.seat(app, "1").value, "3")
+        before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv")
+        self.basic_seats(("002", "4"))
+
+        self.prep(app).check().run()
+        self.assert_app(app)
+        self.assertEqual(self.fixture.snapshot(*before), before)
+        self.assertFalse(self.prep(app).value)
+        self.assertEqual(self.seat(app, "1").value, "4")
+        self.assertTrue(any("基本席の候補が変わりました" in item.value for item in app.warning))
+
+        self.prep(app).check().run()
+        self.assert_app(app)
+        self.assertTrue(self.prep(app).value)
+        self.assertEqual(self.saved_seats()[["student_id", "slot", "seat_no"]].values.tolist(), [["002", "1", "4"]])
+
     def test_seat_grid_shows_one_unassigned_notice_until_active_slots_are_saved(self):
         self.plans(("2", "1"), ("002", "2"), ("002", "3"), ("2", "4"))
         self.records.write("schedule_overrides.csv", [

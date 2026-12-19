@@ -336,6 +336,7 @@ from attendance_preparation_seats import (
     PREPARATION_SEAT_NUMBERS,
     PREPARATION_SEAT_SLOTS,
     apply_preparation_seat_choices,
+    available_basic_seats_by_student,
     preparation_seat_occupants,
     saved_preparation_seat_numbers,
 )
@@ -1554,7 +1555,7 @@ def set_preparation_status(
 
 def render_attendance_preparation(
     day, sid, label, slots, prep_records, prep_signature,
-    *, day_seats, occupants, editable_seats, prep_readable,
+    *, day_seats, occupants, basic_seats, editable_seats, prep_readable,
 ):
     """Save the preparation check and any selected seats as one operation."""
     current = all(
@@ -1578,7 +1579,11 @@ def render_attendance_preparation(
             st.caption(str(exc))
             seat_slots = []
 
-    version = (seat_assignments_signature if seat_slots else None, tuple(slots), current)
+    initial_seats = {slot: saved_seats.get(slot, basic_seats.get(slot, "")) for slot in seat_slots}
+    version = (
+        seat_assignments_signature if seat_slots else None, tuple(slots), current,
+        tuple(initial_seats.items()),
+    )
     previous = st.session_state.get(draft_key)
     if previous is not None and previous[0] != version:
         had_choices = any(
@@ -1589,9 +1594,12 @@ def render_attendance_preparation(
             st.session_state.pop(seat_prefix + slot, None)
         st.session_state.pop(prep_key, None)
         if action or had_choices:
-            st.warning("座席の配置が更新されました。最新の席と準備状況を確認してください。")
+            if previous[0][:3] == version[:3]:
+                st.warning("基本席の候補が変わりました。表示された席を確認してください。")
+            else:
+                st.warning("座席の配置が更新されました。最新の席と準備状況を確認してください。")
         action = ""
-    st.session_state[draft_key] = (version, {slot: saved_seats.get(slot, "") for slot in seat_slots})
+    st.session_state[draft_key] = (version, initial_seats)
     error = st.session_state.pop(error_key, "")
     if error:
         st.session_state.pop(prep_key, None)
@@ -1607,14 +1615,15 @@ def render_attendance_preparation(
         choices[slot] = st.selectbox(
             f"{slot}コマの席" if len(seat_slots) > 1 else "席",
             options,
-            index=options.index(saved),
+            index=options.index(initial_seats[slot]),
             key=seat_prefix + slot,
             format_func=lambda value: f"席{value}" if value else "指定なし",
-            help="席は任意です。空いている席を選べます。",
+            help="席は任意です。空いている基本席が初期選択され、別の席や「指定なし」に変更できます。",
         )
     new_seats = {
         slot: number for slot, number in choices.items()
         if number and number != saved_seats.get(slot, "")
+        and (not current or number != initial_seats[slot])
     }
     checked = st.checkbox(
         "🧰 準備完了", value=current, key=prep_key, disabled=not prep_readable,
@@ -1649,6 +1658,8 @@ def render_attendance_preparation(
             )
             writes.append((SEAT_ASSIGNMENTS_CSV, updated))
             expected.append((SEAT_ASSIGNMENTS_CSV, seat_assignments_signature))
+            if any(number == basic_seats.get(slot) for slot, number in new_seats.items()):
+                expected.append((DEFAULT_SEATS_CSV, default_seats_signature))
         if not writes:
             return
         save_classroom_csv_batch(writes, expected_signatures=expected)
@@ -6840,11 +6851,13 @@ if not DEFAULT_SEATS_CSV.exists():
     write_csv_atomic(pd.DataFrame(columns=DEFAULT_SEAT_COLS), DEFAULT_SEATS_CSV)
 
 
+default_seats_signature = classroom_file_signature(DEFAULT_SEATS_CSV)
 default_seats = safe_read_csv(
     DEFAULT_SEATS_CSV,
     DEFAULT_SEAT_COLS,
     stop_on_missing=False,
     text_columns=("student_id",),
+    track_replacement=True,
 )
 
 
@@ -11962,6 +11975,16 @@ if page == "閲覧":
                     )
                                 
                 if is_daily_input and daily_input_mode == "出席登録":
+                    prep_seat_ids = {
+                        sid for sid in today_display_ids
+                        if normalize_attendance_kind_for_lock((rec_map.get(sid) or {}).get("kind"))
+                        not in ("absence", "cancel")
+                    }
+                    basic_seat_choices = available_basic_seats_by_student(
+                        default_seats_all, today_view, prep_seat_ids, prep_occupants,
+                        normalize_slot=normalize_slot,
+                    )
+
                     # d315:
                     # 確認済みの出欠も同じカードで編集し、「記録/更新」で上書きする。
                     # 修正方法を統一するため、「未登録に戻す」操作は廃止した。
@@ -12161,10 +12184,8 @@ if page == "閲覧":
                                         today, sid, label, collect_plan_slots_for_student(today_view, sid),
                                         preparation_log_df, preparation_log_signature,
                                         day_seats=prep_day_seats, occupants=prep_occupants,
-                                        editable_seats=(
-                                            seat_assignments_readable and sid in today_display_ids
-                                            and normalize_attendance_kind_for_lock(rec_kind) not in ("absence", "cancel")
-                                        ),
+                                        basic_seats=basic_seat_choices.get(sid, {}),
+                                        editable_seats=seat_assignments_readable and sid in prep_seat_ids,
                                         prep_readable=preparation_log_readable,
                                     )
 
