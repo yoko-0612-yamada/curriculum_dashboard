@@ -106,6 +106,18 @@ class OverrideResolutionTests(RegressionCase):
                     shared = dict(kwargs, prepared_calendar_day=prepared[day],
                                   prepared_calendar_inputs=calendar_inputs, prepared_base_plan=base_plan)
                     guards = {'_prepare_daily_base_plan': Mock(side_effect=AssertionError('基本予定の再計算'))}
+                    day_overrides = prepared[day]['overrides']
+                    additions = None
+                    if not day_overrides.empty:
+                        additions = self.call('_prepare_daily_override_additions', dt.date.fromisoformat(day),
+                                              day_overrides, calendar_inputs, for_shared_use=True)
+                        shared['prepared_calendar_day'] = dict(prepared[day], override_additions=additions)
+                    if day == first:
+                        self.assertIsNotNone(additions)
+                        addition_rows_before = additions[2].copy(deep=True)
+                        guards['_prepare_daily_override_additions'] = Mock(side_effect=AssertionError('追加・時間変更の再準備'))
+                    elif day == second:
+                        self.assertIsNone(additions)
                     if not base_plan.empty and not base_plan.duplicated(['student_id', 'date', 'slot']).any():
                         enriched = self.call('_enrich_daily_base_plan', base_plan, calendar_inputs[0], calendar_inputs[2])
                         enriched_before = enriched.copy(deep=True)
@@ -118,6 +130,8 @@ class OverrideResolutionTests(RegressionCase):
                         guard.assert_not_called()
                     if 'prepared_enriched_base_plan' in shared:
                         pd.testing.assert_frame_equal(enriched, enriched_before)
+                    if day == first:
+                        pd.testing.assert_frame_equal(additions[2], addition_rows_before)
                     pd.testing.assert_frame_equal(base_plan, base_before)
                     pd.testing.assert_frame_equal(
                         display, self.call('build_daily_plan_for_date', *args, include_inactive=True, **kwargs),
@@ -142,6 +156,37 @@ class OverrideResolutionTests(RegressionCase):
                         self.assertEqual(active['slot'].tolist(), ['7'])
             pd.testing.assert_frame_equal(monthly, monthly_before)
             pd.testing.assert_frame_equal(resolved, resolved_before)
+
+    def test_linked_history_that_changes_warning_candidates_is_not_shared(self):
+        day = '2026-12-06'
+        students = self.students.replace({'A': '002', 'B': '2'})
+        monthly = pd.DataFrame([
+            dict(student_id='002', date=day, slot='2', session_type='授業'),
+            dict(student_id='002', date=day, slot='2.0', session_type='自習'),
+            dict(student_id='2', date=day, slot='2', session_type='授業'),
+        ])
+        overrides = pd.DataFrame([
+            dict(student_id='002', date=day, slot='3', session_type='自習',
+                 action='時間変更', note='座席予約連携 R1 / 時間変更'),
+            dict(student_id='002', date=day, slot='3.0', session_type='授業',
+                 action='追加', note='座席予約連携 R2 / 追加'),
+        ], index=[7, 3])
+        resolved = self.call('resolve_schedule_override_history', overrides)
+        prepared = self.call('prepare_monthly_calendar_days', day, day, monthly, resolved,
+                             {'confirmed_months': [], 'confirmed_dates': []})[day]
+        calendar_inputs = self.call('_prepare_daily_plan_inputs', students, self.empty, include_inactive=True)
+        prepared['override_additions'] = self.call(
+            '_prepare_daily_override_additions', dt.date.fromisoformat(day), prepared['overrides'],
+            calendar_inputs, for_shared_use=True,
+        )
+        self.assertIsNone(prepared['override_additions'])
+        args = (day, students, self.empty, monthly, overrides, self.empty)
+        shared = dict(prepared_calendar_day=prepared, prepared_calendar_inputs=calendar_inputs)
+        display = self.call('build_daily_plan_for_date', *args, include_inactive=True, **shared)
+        warnings = self.call('schedule_duplicate_rows', *args, **shared)
+        self.assertEqual(display.loc[display['student_id'].eq('002'), 'slot'].tolist(), ['3'])
+        self.assertEqual(display.loc[display['student_id'].eq('2'), 'slot'].tolist(), ['2'])
+        self.assertEqual(warnings[['student_id', 'slot']].values.tolist(), [['002', '2'], ['002', '2']])
 
     def test_shared_daily_base_retains_duplicate_student_master_rows(self):
         day = '2026-12-06'

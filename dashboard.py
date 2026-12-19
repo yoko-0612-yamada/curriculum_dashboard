@@ -4052,6 +4052,124 @@ def _enrich_daily_base_plan(plan, base_students, timeslots):
     return plan
 
 
+def _prepare_daily_override_additions(target_date, ov_day, prepared_inputs, *,
+                                      preserve_conflicts=False, for_shared_use=False):
+    """日別の追加・時間変更を準備し、警告用の候補が異なる日は共有を見送る。"""
+    base_students, active_ids, ts = prepared_inputs
+    add_change_df = ov_day[ov_day["action_norm"].isin(["追加", "時間変更"])].copy()
+    if not add_change_df.empty:
+        add_change_df["student_id"] = add_change_df["student_id"].astype(str).str.strip()
+        add_change_df["slot"] = add_change_df["slot"].map(normalize_slot)
+        add_change_df = add_change_df[(add_change_df["student_id"] != "") & (add_change_df["slot"] != "")].copy()
+        add_change_df = filter_student_ids(add_change_df, active_ids)
+        if preserve_conflicts or for_shared_use:
+            # 連携受付の同じキーの過去イベントは独立した有効予定ではない。
+            linked = add_change_df["note"].str.contains("座席予約連携", regex=False, na=False)
+            old_linked = add_change_df.loc[linked].duplicated(["student_id", "slot"], keep="last")
+            if old_linked.any():
+                if for_shared_use:
+                    return None
+                add_change_df = add_change_df.drop(index=old_linked[old_linked].index)
+
+    if add_change_df.empty:
+        return set(), set(), None
+
+    # 「追加」は既存予定の有無やメモにかかわらずコマ単位で反映する。
+    # 連携の同日同コマ種別変更は、既存CSVでも「時間変更」として
+    # 保存されているため、保存済みの識別メモで一日全体の変更と区別する。
+    change_notes = add_change_df["note"].fillna("").astype(str)
+    slot_type_change_mask = (
+        add_change_df["action_norm"].eq("時間変更")
+        & change_notes.str.contains("座席予約連携 ", regex=False, na=False)
+        & change_notes.str.contains(" / 種別変更 / ", regex=False, na=False)
+    )
+    change_df = add_change_df[
+        add_change_df["action_norm"].eq("時間変更") & ~slot_type_change_mask
+    ].copy()
+    add_df = add_change_df[
+        add_change_df["action_norm"].eq("追加") | slot_type_change_mask
+    ].copy()
+
+    change_sids = set(change_df["student_id"].astype(str).str.strip())
+    add_keys = set(zip(add_df["student_id"].astype(str).str.strip(), add_df["slot"].map(normalize_slot)))
+    add_view = pd.concat([change_df, add_df], ignore_index=True)
+    if add_view.empty:
+        return change_sids, add_keys, None
+
+    add_view["weekday"] = "月火水木金土日"[target_date.weekday()]
+    add_view["date"] = target_date.strftime("%Y-%m-%d")
+    add_view["session_type"] = add_view["session_type"].replace("", "授業").fillna("授業")
+    add_view["reason"] = add_view["action_norm"].map(
+        {"時間変更": "時間変更", "追加": "当日追加"}
+    ).fillna("")
+    # d360:
+    # 振替インボックス承認からの追加は、未来日でも
+    # 「当日追加」ではなく「振替追加」と表示する。
+    _inbox_note_s = (
+        add_view["note"]
+        .fillna("")
+        .astype(str)
+    )
+    _inbox_transfer_mask = (
+        add_view["action_norm"].eq("追加")
+        & _inbox_note_s.str.contains(
+            "振替インボックス承認",
+            na=False,
+        )
+    )
+    add_view.loc[
+        _inbox_transfer_mask,
+        "reason",
+    ] = "振替追加"
+
+    # d379:
+    # 月カレンダーから「振替として変更」した追加予定も、
+    # 当日追加ではなく「振替追加」と表示する。
+    _manual_transfer_mask = (
+        add_view["action_norm"].eq("追加")
+        & _inbox_note_s.str.contains(
+            "月カレンダー手動振替",
+            na=False,
+        )
+    )
+    add_view.loc[
+        _manual_transfer_mask,
+        "reason",
+    ] = "振替追加"
+
+    _inbox_selfstudy_mask = (
+        add_view["action_norm"].eq("追加")
+        & _inbox_note_s.str.contains(
+            "/ 自習追加",
+            na=False,
+        )
+    )
+    add_view.loc[
+        _inbox_selfstudy_mask,
+        "reason",
+    ] = "自習追加"
+    add_view["source"] = "schedule_overrides"
+
+    if not ts.empty:
+        add_view = add_view.merge(ts, on=["weekday", "slot"], how="left", suffixes=("", "_ts"))
+        for _c in ["start", "end"]:
+            if _c not in add_view.columns:
+                add_view[_c] = ""
+            add_view[_c] = add_view[_c].replace("", pd.NA)
+            add_view[_c] = add_view[_c].fillna(add_view.get(f"{_c}_ts", ""))
+        add_view = add_view.drop(columns=[c for c in ["start_ts", "end_ts"] if c in add_view.columns], errors="ignore")
+    else:
+        for _c in ["start", "end"]:
+            if _c not in add_view.columns:
+                add_view[_c] = ""
+
+    add_view = add_view.merge(base_students[_DAILY_PLAN_STUDENT_COLUMNS], on="student_id", how="inner")
+    for _c in ["reason", "source"]:
+        if _c not in add_view.columns:
+            add_view[_c] = ""
+    return change_sids, add_keys, add_view
+
+
 def build_daily_plan_for_date(
     target_date,
     students_df: pd.DataFrame,
@@ -4084,12 +4202,11 @@ def build_daily_plan_for_date(
     resolved_overrides_df は同じ履歴から今回の画面再構築中に解決した結果。
     履歴を追加・変更した場合は渡さず再解決する。渡された結果は変更しない。
     prepared_calendar_day は同じ日付の描画・警告・回数確認で使う読み取り専用の入力。
+    override_additions がある場合は、表示と警告で共通の追加・時間変更の準備を再利用する。
     prepared_calendar_inputs は同じ画面更新の生徒情報・コマ時刻を共有する読み取り専用の入力。
     prepared_base_plan は同じ日付・生徒・入力から作った、例外適用前の基本予定。
     prepared_enriched_base_plan は元の予定キーに重複がない基本予定に、生徒情報とコマ時刻を付けたもの。
     """
-    weekday_map_local = ["月", "火", "水", "木", "金", "土", "日"]
-
     if apply_enrollment_dates:
         target_date = _student_enrollment_date(target_date, "予定対象日")
         if target_date is None:
@@ -4104,7 +4221,6 @@ def build_daily_plan_for_date(
         target_date_obj = target_date
 
     target_str = target_date_obj.strftime("%Y-%m-%d")
-    target_wd = weekday_map_local[target_date_obj.weekday()]
 
     if prepared_calendar_inputs is None or apply_enrollment_dates or not include_inactive:
         prepared_calendar_inputs = _prepare_daily_plan_inputs(
@@ -4140,125 +4256,28 @@ def build_daily_plan_for_date(
     if not ov_day.empty:
         # 追加・時間変更を先に反映し、最後にキャンセルを勝たせる。
         # d201ではキャンセル後に追加を足していたため、追加予定を後からキャンセルしにくかった。
-        add_change_df = ov_day[ov_day["action_norm"].isin(["追加", "時間変更"])].copy()
-        if not add_change_df.empty:
-            add_change_df["student_id"] = add_change_df["student_id"].astype(str).str.strip()
-            add_change_df["slot"] = add_change_df["slot"].map(normalize_slot)
-            add_change_df = add_change_df[(add_change_df["student_id"] != "") & (add_change_df["slot"] != "")].copy()
-            add_change_df = filter_student_ids(add_change_df, active_ids)
-            if preserve_conflicts:
-                # 連携受付の同じキーの過去イベントは独立した有効予定ではない。
-                _linked = add_change_df["note"].str.contains("座席予約連携", regex=False, na=False)
-                _old_linked = add_change_df.loc[_linked].duplicated(["student_id", "slot"], keep="last")
-                add_change_df = add_change_df.drop(index=_old_linked[_old_linked].index)
+        additions = prepared_calendar_day.get("override_additions") if prepared_calendar_day is not None else None
+        if additions is None:
+            additions = _prepare_daily_override_additions(
+                target_date_obj, ov_day, prepared_calendar_inputs, preserve_conflicts=preserve_conflicts,
+            )
+        change_sids, add_keys, add_view = additions
 
+        # 明示的な一日全体の時間変更は、従来どおり既存予定を置き換える。
+        if change_sids and not plan.empty:
+            plan = plan[~plan["student_id"].astype(str).str.strip().isin(change_sids)].copy()
 
-            if not add_change_df.empty:
-                # 「追加」は既存予定の有無やメモにかかわらずコマ単位で反映する。
-                # 連携の同日同コマ種別変更は、既存CSVでも「時間変更」として
-                # 保存されているため、保存済みの識別メモで一日全体の変更と区別する。
-                change_notes = add_change_df["note"].fillna("").astype(str)
-                slot_type_change_mask = (
-                    add_change_df["action_norm"].eq("時間変更")
-                    & change_notes.str.contains("座席予約連携 ", regex=False, na=False)
-                    & change_notes.str.contains(" / 種別変更 / ", regex=False, na=False)
-                )
-                change_df = add_change_df[
-                    add_change_df["action_norm"].eq("時間変更") & ~slot_type_change_mask
-                ].copy()
-                add_df = add_change_df[
-                    add_change_df["action_norm"].eq("追加") | slot_type_change_mask
-                ].copy()
+        # 追加・連携の種別変更：同じ student_id × slot だけ置き換える。
+        if add_keys and not plan.empty:
+            plan["student_id_key"] = plan["student_id"].astype(str).str.strip()
+            plan["slot_key"] = plan["slot"].map(normalize_slot)
+            plan = plan[
+                ~plan.apply(lambda r: (r.get("student_id_key", ""), r.get("slot_key", "")) in add_keys, axis=1)
+            ].copy()
+            plan = plan.drop(columns=["student_id_key", "slot_key"], errors="ignore")
 
-                # 明示的な一日全体の時間変更は、従来どおり既存予定を置き換える。
-                if not change_df.empty and not plan.empty:
-                    change_sids = set(change_df["student_id"].astype(str).str.strip())
-                    plan = plan[~plan["student_id"].astype(str).str.strip().isin(change_sids)].copy()
-
-                # 追加・連携の種別変更：同じ student_id × slot だけ置き換える。
-                if not add_df.empty and not plan.empty:
-                    add_keys = set(zip(add_df["student_id"].astype(str).str.strip(), add_df["slot"].map(normalize_slot)))
-                    plan["student_id_key"] = plan["student_id"].astype(str).str.strip()
-                    plan["slot_key"] = plan["slot"].map(normalize_slot)
-                    plan = plan[
-                        ~plan.apply(lambda r: (r.get("student_id_key", ""), r.get("slot_key", "")) in add_keys, axis=1)
-                    ].copy()
-                    plan = plan.drop(columns=["student_id_key", "slot_key"], errors="ignore")
-
-                add_view = pd.concat([change_df, add_df], ignore_index=True)
-                if not add_view.empty:
-                    add_view["weekday"] = target_wd
-                    add_view["date"] = target_str
-                    add_view["session_type"] = add_view["session_type"].replace("", "授業").fillna("授業")
-                    add_view["reason"] = add_view["action_norm"].map(
-                        {"時間変更": "時間変更", "追加": "当日追加"}
-                    ).fillna("")
-                    # d360:
-                    # 振替インボックス承認からの追加は、未来日でも
-                    # 「当日追加」ではなく「振替追加」と表示する。
-                    _inbox_note_s = (
-                        add_view["note"]
-                        .fillna("")
-                        .astype(str)
-                    )
-                    _inbox_transfer_mask = (
-                        add_view["action_norm"].eq("追加")
-                        & _inbox_note_s.str.contains(
-                            "振替インボックス承認",
-                            na=False,
-                        )
-                    )
-                    add_view.loc[
-                        _inbox_transfer_mask,
-                        "reason",
-                    ] = "振替追加"
-
-                    # d379:
-                    # 月カレンダーから「振替として変更」した追加予定も、
-                    # 当日追加ではなく「振替追加」と表示する。
-                    _manual_transfer_mask = (
-                        add_view["action_norm"].eq("追加")
-                        & _inbox_note_s.str.contains(
-                            "月カレンダー手動振替",
-                            na=False,
-                        )
-                    )
-                    add_view.loc[
-                        _manual_transfer_mask,
-                        "reason",
-                    ] = "振替追加"
-
-                    _inbox_selfstudy_mask = (
-                        add_view["action_norm"].eq("追加")
-                        & _inbox_note_s.str.contains(
-                            "/ 自習追加",
-                            na=False,
-                        )
-                    )
-                    add_view.loc[
-                        _inbox_selfstudy_mask,
-                        "reason",
-                    ] = "自習追加"
-                    add_view["source"] = "schedule_overrides"
-
-                    if not ts.empty:
-                        add_view = add_view.merge(ts, on=["weekday", "slot"], how="left", suffixes=("", "_ts"))
-                        for _c in ["start", "end"]:
-                            if _c not in add_view.columns:
-                                add_view[_c] = ""
-                            add_view[_c] = add_view[_c].replace("", pd.NA)
-                            add_view[_c] = add_view[_c].fillna(add_view.get(f"{_c}_ts", ""))
-                        add_view = add_view.drop(columns=[c for c in ["start_ts", "end_ts"] if c in add_view.columns], errors="ignore")
-                    else:
-                        for _c in ["start", "end"]:
-                            if _c not in add_view.columns:
-                                add_view[_c] = ""
-
-                    add_view = add_view.merge(base_students[_DAILY_PLAN_STUDENT_COLUMNS], on="student_id", how="inner")
-                    for _c in ["reason", "source"]:
-                        if _c not in add_view.columns:
-                            add_view[_c] = ""
-                    plan = pd.concat([plan, add_view], ignore_index=True)
+        if add_view is not None:
+            plan = pd.concat([plan, add_view], ignore_index=True)
 
         # 共通解決後の最終取消だけを適用する。
         cancel_df = ov_day[ov_day["action_norm"] == "キャンセル"].copy()
@@ -23084,6 +23103,10 @@ elif page == "管理（入力）":
                 for _day_ts in pd.date_range(month_start, month_end, freq="D"):
                     _day = _day_ts.date()
                     _prepared_day = _prepared_calendar_days[_day.isoformat()]
+                    if not _prepared_day["overrides"].empty:
+                        _prepared_day["override_additions"] = _prepare_daily_override_additions(
+                            _day, _prepared_day["overrides"], _prepared_calendar_inputs, for_shared_use=True,
+                        )
                     _base_plan = _prepare_daily_base_plan(
                         _day, _empty_weekly_for_calendar, monthly_schedule, _plan_active_ids,
                         prepared_calendar_day=_prepared_day,
