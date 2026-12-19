@@ -1,4 +1,4 @@
-"""The attendance entry point for registering a makeup from a saved absence."""
+"""Register or manage a makeup from a saved absence."""
 
 from collections import Counter
 
@@ -6,6 +6,8 @@ import streamlit as st
 
 
 _PREFIX = "absence_transfer_"
+_LINKED_INPUTS = ("change_date", "change_slot", "cancel_confirmed")
+_LINKED_FIELDS = ("linked_action", *_LINKED_INPUTS)
 
 
 def _reset(*fields):
@@ -13,14 +15,16 @@ def _reset(*fields):
         st.session_state.pop(_PREFIX + field, None)
 
 
-def _select(label, field, labels, *, reset=()):
+def _select(label, field, labels, *, reset=(), default=None):
     key = _PREFIX + field
     if st.session_state.get(key) not in labels:
         st.session_state.pop(key, None)
+    options = list(labels)
+    index = options.index(default) if default in labels else (0 if len(options) == 1 else None)
     return st.selectbox(
         label,
-        list(labels),
-        index=0 if len(labels) == 1 else None,
+        options,
+        index=index,
         format_func=labels.__getitem__,
         key=key,
         on_change=_reset,
@@ -57,7 +61,7 @@ def render_absence_makeup(today, load_workspace, *, blocked=False):
         stale = previous_snapshot is not None and previous_snapshot != workspace.snapshot_token
         st.session_state[snapshot_key] = workspace.snapshot_token
         if stale:
-            _reset("reviewed")
+            _reset("reviewed", *_LINKED_FIELDS)
             st.warning("予定や欠席の記録が更新されました。表示を確認してから、もう一度振替を保存してください。")
         _render_absence_makeup(today, workspace, blocked=blocked, stale=stale)
     except ValueError as exc:
@@ -68,7 +72,7 @@ def render_absence_makeup(today, load_workspace, *, blocked=False):
 
 def _render_absence_makeup(today, workspace, *, blocked, stale):
     destination_fields = ("destination_date", "destination_slot", "reviewed")
-    source_fields = ("source_slot", "mode", *destination_fields)
+    source_fields = ("source_slot", "mode", *destination_fields, *_LINKED_FIELDS)
     min_day = min([today, *workspace.absence_days()])
     selected_day = st.session_state.get(_PREFIX + "source_date", today)
     if not min_day <= selected_day <= today:
@@ -105,15 +109,17 @@ def _render_absence_makeup(today, workspace, *, blocked, stale):
         st.caption(f"元のコマ｜{sources[source_slot]}")
     else:
         source_slot = _select(
-            "元のコマ", "source_slot", sources, reset=("mode", *destination_fields)
+            "元のコマ", "source_slot", sources, reset=("mode", *destination_fields, *_LINKED_FIELDS)
         )
         if source_slot is None:
             return
 
     status = workspace.status(sid, source_day, source_slot)
     if status.state == "linked" and status.target is not None:
-        target_day, target_slot = status.target
-        st.success(f"振替済み｜{target_day:%Y/%m/%d}・{target_slot}コマ")
+        _render_linked_makeup(
+            workspace, sid, source_day, source_slot, status.target,
+            disabled=blocked or stale, can_change=getattr(status, "can_change", True),
+        )
         return
     if status.state not in ("ready", "review"):
         _show_review(status.message, status.target)
@@ -171,3 +177,63 @@ def _render_absence_makeup(today, workspace, *, blocked, stale):
         )
         _reset("snapshot_token")
         st.rerun()
+
+
+def _finish_linked_operation(message):
+    st.session_state[_PREFIX + "flash"] = message
+    _reset("snapshot_token", "mode", "destination_date", "destination_slot", "reviewed", *_LINKED_FIELDS)
+    st.rerun()
+
+
+def _render_linked_makeup(workspace, sid, source_day, source_slot, target, *, disabled, can_change):
+    target_day, target_slot = target
+    st.success(f"振替済み｜{target_day:%Y/%m/%d}・{target_slot}コマ")
+    actions = ["日程を変更", "振替を取り消す"] if can_change else ["振替を取り消す"]
+    if not can_change:
+        st.caption("外部受付で登録された予定です。日程の変更は受付元で行ってください。")
+    if st.session_state.get(_PREFIX + "linked_action") not in actions:
+        _reset("linked_action", *_LINKED_INPUTS)
+    action = st.radio(
+        "振替先の操作",
+        actions,
+        index=None,
+        horizontal=True,
+        key=_PREFIX + "linked_action",
+        on_change=_reset,
+        args=_LINKED_INPUTS,
+    )
+    if action == "日程を変更":
+        new_day = st.date_input(
+            "変更後の振替日",
+            value=target_day,
+            key=_PREFIX + "change_date",
+            on_change=_reset,
+            args=("change_slot",),
+        )
+        slots = workspace.destination_slots(sid, new_day, existing=False)
+        if not slots:
+            st.info("この日に選べるコマはありません。")
+            return
+        new_slot = _select("変更後のコマ", "change_slot", slots, default=target_slot)
+        if new_slot is None:
+            return
+        unchanged = (new_day, new_slot) == target
+        if unchanged:
+            st.caption("現在と同じ日付・コマです。")
+        save_disabled = disabled or unchanged
+        if st.button(
+            "日程変更を保存", type="primary", key=_PREFIX + "change_save", disabled=save_disabled
+        ) and not save_disabled:
+            workspace.change(sid, source_day, source_slot, new_day, new_slot)
+            _finish_linked_operation("振替先の日程を変更しました。")
+    elif action == "振替を取り消す":
+        confirmed = st.checkbox(
+            "振替先の予定を取り消すことを確認しました",
+            key=_PREFIX + "cancel_confirmed",
+        )
+        save_disabled = disabled or not confirmed
+        if st.button(
+            "振替の取消を保存", type="primary", key=_PREFIX + "cancel_save", disabled=save_disabled
+        ) and not save_disabled:
+            workspace.cancel(sid, source_day, source_slot)
+            _finish_linked_operation("振替を取り消しました。元の欠席から再登録できます。")

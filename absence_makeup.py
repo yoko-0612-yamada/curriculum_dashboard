@@ -20,11 +20,14 @@ _INPUTS = {
     "weekly": ("student_schedule.csv", ("student_id", "weekday", "slot")),
     "students": ("students.csv", ("student_id", "display_name")),
     "slots": ("timeslots.csv", ("slot",)),
+    "seats": ("seat_assignments.csv", ("date", "student_id", "slot")),
     "inbox": ("transfer_inbox.csv", ("student_id", "requested_date", "slot", "status")),
     "imported": ("seat_transfer_import_log.csv", ("student_id", "request_type", "requested_date", "requested_slot")),
 }
 _OVERRIDE_FIELDS = ("student_id", "date", "slot", "action", "start", "end", "session_type", "note")
 _NEW_NOTE = "月カレンダー手動振替 / 振替追加 / 特別追加 / 出席の欠席・振替"
+_CANCEL_NOTE = "出席の欠席・振替 / 振替先取消"
+_NON_COUNTED_REASONS = {"前月振替", "自習", "補習・確認", "特典追加", "その他回数外", "回数外", "月回数外"}
 _Key = tuple[str, date, str]
 
 
@@ -33,6 +36,7 @@ class MakeupStatus:
     state: str
     message: str
     target: tuple[date, str] | None = None
+    can_change: bool = True
 
 
 def _date(value):
@@ -83,6 +87,16 @@ def _target_signature(row):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _change_note(row):
+    note = str(row.get("note", "")).strip()
+    parts = [note] if note.startswith(_NEW_NOTE) else [_NEW_NOTE] + ([note] if note else [])
+    reason = str(row.get("reason", "")).strip()
+    if reason in _NON_COUNTED_REASONS and "回数外" not in note:
+        # An addition has its own display reason. Preserve the existing count rule in its memo.
+        parts.append(f"回数外（{reason}）")
+    return " / ".join(parts)
+
+
 class AbsenceMakeup:
     """Read a saved schedule snapshot and check it again at publication."""
 
@@ -109,6 +123,7 @@ class AbsenceMakeup:
             for key, path in paths.items()
         }
         self._overrides_path = paths["overrides"]
+        self._seats_path = paths["seats"]
         self._confirmation = _read_state(
             self._confirmation_path, {"version": 1, "confirmed_months": [], "confirmed_dates": []},
             self._signatures[self._confirmation_path],
@@ -125,15 +140,20 @@ class AbsenceMakeup:
         self._links = {}
         self._targets = {}
         for row in state["links"]:
-            if not isinstance(row, dict):
-                raise ValueError("保存済みの振替の対応関係を確認できませんでした。")
-            source = self._key(row.get("student_id", ""), row.get("source_date", ""), row.get("source_slot", ""))
-            target = self._key(row.get("student_id", ""), row.get("target_date", ""), row.get("target_slot", ""))
-            if source is None or target is None or source == target or source in self._links or target in self._targets:
+            source, target = self._record_keys(row)
+            if source in self._links or target in self._targets:
                 raise ValueError("保存済みの振替の対応関係を確認できませんでした。")
             self._links[source] = (target, row.get("target_signature"))
             self._targets[target] = source
         self._link_rows = state["links"]
+        self._retired_rows = state.get("retired", [])
+        if not isinstance(self._retired_rows, list):
+            raise ValueError("保存済みの振替履歴を確認できませんでした。")
+        self._retired = {}
+        for row in self._retired_rows:
+            source, target = self._record_keys(row)
+            self._retired.setdefault(source, set()).add(target)
+        self._retired_targets = {target for targets in self._retired.values() for target in targets}
         self._known_sources = {}
         self._known_targets = {}
         self._pending = set()
@@ -162,6 +182,16 @@ class AbsenceMakeup:
             return None
         sid, day, slot = str(sid).strip(), _date(day), self._slot(slot)
         return (sid, day, slot) if sid and day is not None and slot else None
+
+    def _record_keys(self, row):
+        if not isinstance(row, dict):
+            raise ValueError("保存済みの振替の対応関係を確認できませんでした。")
+        sid = row.get("student_id", "")
+        source = self._key(sid, row.get("source_date", ""), row.get("source_slot", ""))
+        target = self._key(sid, row.get("target_date", ""), row.get("target_slot", ""))
+        if source is None or target is None or source == target:
+            raise ValueError("保存済みの振替の対応関係を確認できませんでした。")
+        return source, target
 
     def _index_legacy_transfers(self):
         # Only explicit source fields establish a link. Free-text notes never establish ownership.
@@ -244,7 +274,10 @@ class AbsenceMakeup:
                 slot = self._slot(row["slot"])
                 if slot:
                     matches[slot] = row
-        cancelled = {slot: row for slot, row in matches.items() if self._action(row["action"]) == "キャンセル"}
+        cancelled = {
+            slot: row for slot, row in matches.items()
+            if self._action(row["action"]) == "キャンセル" and not self._is_ended_makeup(row, (sid, day, slot))
+        }
         if cancelled:
             effective = self._daily(day)
             remove = [
@@ -271,10 +304,12 @@ class AbsenceMakeup:
             results = self._matching(self._daily(target[1]), sid, target[2])
             if len(results) != 1 or not _lesson(results[0]) or (signature and _target_signature(results[0]) != signature):
                 return MakeupStatus("stale", "振替先が変更・取消された可能性があります。保存済みの振替を確認してください。", target[1:])
-            return MakeupStatus("linked", "振替済み", target[1:])
+            external = "座席予約連携" in str(results[0].get("note", ""))
+            return MakeupStatus("linked", "振替済み", target[1:], can_change=not external)
         if source in self._pending:
             return MakeupStatus("pending", "このコマの振替がインボックスで承認待ちです。")
-        known = self._known_sources.get(source, set())
+        retired = self._retired.get(source, set())
+        known = self._known_sources.get(source, set()) - retired
         if known:
             if len(known) != 1 or None in known:
                 return MakeupStatus("stale", "元のコマに関連する過去の振替を確認してください。")
@@ -289,11 +324,15 @@ class AbsenceMakeup:
             row["student_id"].strip() == sid and self._action(row["action"]) == "追加"
             and "振替" in str(row.get("note", ""))
             and (target := self._key(sid, row["date"], row["slot"])) is not None
-            and target[1] >= source_day and target not in self._targets
+            and target[1] >= source_day and target not in self._targets and target not in retired
             for row in self._override_rows
         )
+        restored = any(
+            self._matching(self._daily(target[1]), sid, target[2])
+            for target in retired if target not in self._targets
+        )
         source_label = self.sources(source_day, sid).get(source_slot, "")
-        if source_day < self.today or unlinked or "元の授業を確認" in source_label:
+        if unlinked or restored or (not retired and (source_day < self.today or "元の授業を確認" in source_label)):
             return MakeupStatus("review", "登録済みの振替があるか確認してください。")
         return MakeupStatus("ready", "")
 
@@ -323,51 +362,146 @@ class AbsenceMakeup:
             }
         return slots
 
+    def _same_slot(self, row, key):
+        return self._key(row.get("student_id", ""), row.get("date", ""), row.get("slot", "")) == key
+
+    def _is_ended_makeup(self, row, key):
+        return key in self._retired_targets and str(row.get("note", "")).startswith(_CANCEL_NOTE)
+
+    def _ensure_unclaimed(self, source, target):
+        legacy_owners = self._known_targets.get(target, set())
+        if target in self._targets or any(
+            owner != source and target not in self._retired.get(owner, set()) for owner in legacy_owners
+        ):
+            raise ValueError("この振替先は、別の欠席の振替として記録されています。")
+
+    def _verify_source(self, source):
+        self._verify_snapshot()
+        sid, day, slot = source
+        if slot not in self.sources(day, sid):
+            raise ValueError("保存済みの欠席に対応する元の授業コマを確認できません。")
+
+    def _plan_rows(self, key, overrides=None):
+        sid, day, slot = key
+        resolved = self._resolve(overrides) if overrides is not None else None
+        return self._matching(self._daily(day, resolved), sid, slot)
+
+    def _append_override(self, overrides, target, action, note):
+        sid, day, slot = target
+        row = dict.fromkeys(_OVERRIDE_FIELDS, "")
+        row.update(student_id=sid, date=day.isoformat(), slot=slot, action=action, session_type="授業", note=note)
+        return pd.concat([overrides, pd.DataFrame([row])], ignore_index=True).fillna("")
+
+    def _add_target(self, overrides, target, *, note=_NEW_NOTE):
+        sid, day, slot = target
+        if self._plan_rows(target):
+            raise ValueError("振替先には同じ生徒の予定があります。既存の授業との結び付けを確認してください。")
+        if sid in self.absences(day):
+            latest = next((row for row in reversed(self._override_rows) if self._same_slot(row, target)), None)
+            if latest is not None and self._action(latest["action"]) == "キャンセル" and not self._is_ended_makeup(latest, target):
+                raise ValueError("このコマは欠席で取り消されています。別の日付またはコマを選んでください。")
+        self._validate_destination(self._tables["students"], sid, day)
+        if slot not in self.destination_slots(sid, day, existing=False):
+            raise ValueError("教室のコマ設定から振替先を選んでください。")
+        overrides = self._append_override(overrides, target, "追加", note)
+        rows = self._plan_rows(target, overrides)
+        if len(rows) != 1 or not _lesson(rows[0]):
+            raise ValueError("追加後に授業を1件に特定できません。振替先の履歴を確認してください。")
+        return overrides, rows[0]
+
+    def _record(self, source, target, row):
+        sid, source_day, source_slot = source
+        _, target_day, target_slot = target
+        return dict(student_id=sid, source_date=source_day.isoformat(), source_slot=source_slot,
+                    target_date=target_day.isoformat(), target_slot=target_slot, target_signature=_target_signature(row))
+
+    def _publish_records(self, writes, links, retired):
+        self._publish(
+            writes, json_writes=[(self._link_path, {"version": 1, "links": links, "retired": retired})],
+            expected_signatures=list(self._signatures.items()),
+        )
+
     def save(self, sid, source_day, source_slot, target_day, target_slot, *, existing, confirmed_unregistered=False):
         source, target = self._key(sid, source_day, source_slot), self._key(sid, target_day, target_slot)
         if source is None or target is None or source == target:
             raise ValueError("元の授業と異なる振替先の日付・コマを選んでください。")
-        sid, source_day, source_slot = source
-        _, target_day, target_slot = target
-        self._verify_snapshot()
-        if source_slot not in self.sources(source_day, sid):
-            raise ValueError("保存済みの欠席に対応する元の授業コマを確認できません。")
+        self._verify_source(source)
         status = self.status(*source)
         if status.state in ("linked", "pending", "stale"):
             raise ValueError(status.message)
         if status.target and (not existing or target[1:] != status.target):
             raise ValueError("過去の振替記録にある振替先を選んでください。")
-        if target in self._targets or self._known_targets.get(target, set()) - {source}:
-            raise ValueError("この振替先は、別の欠席の振替として記録されています。")
-
-        rows = self._matching(self._daily(target_day), sid, target_slot)
+        self._ensure_unclaimed(source, target)
         writes = []
         if existing:
+            rows = self._plan_rows(target)
             if len(rows) != 1 or not _lesson(rows[0]):
                 raise ValueError("結び付ける授業が1件に特定できません。振替先を確認してください。")
+            row = rows[0]
         else:
             if status.state == "review" and not confirmed_unregistered:
                 raise ValueError("振替が未登録であることを確認してください。")
-            if rows:
-                raise ValueError("振替先には同じ生徒の予定があります。既存の授業との結び付けを確認してください。")
-            self._validate_destination(self._tables["students"], sid, target_day)
-            if target_slot not in self.destination_slots(sid, target_day, existing=False):
-                raise ValueError("教室のコマ設定から振替先を選んでください。")
-
-            # Append the new exception in the existing schedule format. No historical rows are re-normalized.
-            introduced = dict.fromkeys(_OVERRIDE_FIELDS, "")
-            introduced.update(student_id=sid, date=target_day.isoformat(), slot=target_slot,
-                              action="追加", session_type="授業", note=_NEW_NOTE)
-            overrides = pd.concat([self._tables["overrides"], pd.DataFrame([introduced])], ignore_index=True).fillna("")
-            planned = self._daily(target_day, self._resolve(overrides))
-            rows = self._matching(planned, sid, target_slot)
-            if len(rows) != 1 or not _lesson(rows[0]):
-                raise ValueError("追加後に授業を1件に特定できません。振替先の履歴を確認してください。")
+            overrides, row = self._add_target(self._tables["overrides"], target)
             writes.append((self._overrides_path, overrides))
 
-        record = dict(student_id=sid, source_date=source_day.isoformat(), source_slot=source_slot,
-                      target_date=target_day.isoformat(), target_slot=target_slot, target_signature=_target_signature(rows[0]))
-        self._publish(
-            writes, json_writes=[(self._link_path, {"version": 1, "links": [*self._link_rows, record]})],
-            expected_signatures=list(self._signatures.items()),
-        )
+        self._publish_records(writes, [*self._link_rows, self._record(source, target, row)], self._retired_rows)
+
+    def change(self, sid, source_day, source_slot, target_day, target_slot):
+        source = self._key(sid, source_day, source_slot)
+        new_target = self._key(sid, target_day, target_slot)
+        if new_target is None or new_target == source:
+            raise ValueError("元の授業と異なる振替先の日付・コマを選んでください。")
+        self._retire(source, new_target)
+
+    def cancel(self, sid, source_day, source_slot):
+        self._retire(self._key(sid, source_day, source_slot), None)
+
+    def _retire(self, source, new_target):
+        if source is None:
+            raise ValueError("元の授業日とコマを確認してください。")
+        self._verify_source(source)
+        status = self.status(*source)
+        if status.state != "linked":
+            raise ValueError(status.message or "変更・取消できる振替がありません。")
+        old_target, _ = self._links[source]
+        row = self._plan_rows(old_target)[0]
+        if new_target is not None:
+            if not status.can_change:
+                raise ValueError("外部受付由来の予定は、受付元で日程を変更してください。")
+            if new_target == old_target:
+                raise ValueError("現在の振替先と異なる日付・コマを選んでください。")
+            if source in self._pending or self._known_sources.get(source, set()) - self._retired.get(source, set()) - {old_target}:
+                raise ValueError("このコマに別の振替記録があります。既存の振替を確認してください。")
+            self._ensure_unclaimed(source, new_target)
+
+        retired = self._record(source, old_target, row)
+        overrides = self._end_target(old_target, row, retired)
+        links = [entry for entry in self._link_rows if self._record_keys(entry)[0] != source]
+        if new_target is not None:
+            overrides, new_row = self._add_target(overrides, new_target, note=_change_note(row))
+            links.append(self._record(source, new_target, new_row))
+        if self._plan_rows(old_target, overrides):
+            raise ValueError("古い振替先の取消を確認できません。予定を開き直して確認してください。")
+
+        writes = [(self._overrides_path, overrides)]
+        seats = self._tables["seats"]
+        keep = [i for i, seat in enumerate(seats.to_dict("records")) if not self._same_slot(seat, old_target)]
+        if len(keep) != len(seats):
+            writes.append((self._seats_path, seats.iloc[keep]))
+        self._publish_records(writes, links, [*self._retired_rows, retired])
+
+    def _end_target(self, target, row, retired):
+        overrides = self._tables["overrides"]
+        note = str(row.get("note", "")).strip()
+        external = "座席予約連携" in note
+        if row.get("source") == "schedule_overrides" and row.get("action_norm") == "追加" and not external:
+            # Archive the one proven addition so a later registration at this slot cannot revive it.
+            # Leave time changes in place: they may suppress other slots on the same day.
+            matches = [i for i, raw in enumerate(overrides.to_dict("records"))
+                       if self._same_slot(raw, target) and self._action(raw["action"]) == "追加"
+                       and str(raw.get("note", "")).strip() == note]
+            if len(matches) == 1 and _lesson(overrides.iloc[matches[0]]):
+                retired["previous_addition"] = overrides.iloc[matches[0]].to_dict()
+                overrides = overrides.drop(overrides.index[matches[0]])
+        cancel_note = f"{_CANCEL_NOTE} / 座席予約連携" if external else _CANCEL_NOTE
+        return self._append_override(overrides, target, "キャンセル", cancel_note)
