@@ -332,6 +332,13 @@ import re
 import streamlit as st
 import textwrap
 
+from attendance_preparation_seats import (
+    PREPARATION_SEAT_NUMBERS,
+    PREPARATION_SEAT_SLOTS,
+    apply_preparation_seat_choices,
+    preparation_seat_occupants,
+    saved_preparation_seat_numbers,
+)
 from classroom_csv import classroom_file_signature, write_csv_batch
 
 # --- slot ユーティリティ（統一用） ------------------------------
@@ -1454,31 +1461,26 @@ PREPARATION_LOG_COLS = [
 ]
 
 
-def load_preparation_log() -> pd.DataFrame:
+def load_preparation_log(*, require_readable=False) -> pd.DataFrame:
     if PREPARATION_LOG_CSV.exists():
         try:
             df = pd.read_csv(PREPARATION_LOG_CSV, dtype=str).fillna("")
         except Exception:
+            if require_readable:
+                raise
             df = pd.DataFrame(columns=PREPARATION_LOG_COLS)
     else:
         df = pd.DataFrame(columns=PREPARATION_LOG_COLS)
         write_csv_atomic(df, PREPARATION_LOG_CSV)
         return df
 
+    if require_readable and not set(PREPARATION_LOG_COLS[:-1]).issubset(df.columns):
+        raise ValueError("準備記録に必要な列がありません。")
     for c in PREPARATION_LOG_COLS:
         if c not in df.columns:
             df[c] = ""
         df[c] = df[c].fillna("").astype(str).str.strip()
     return df[PREPARATION_LOG_COLS].copy()
-
-
-def save_preparation_log(df: pd.DataFrame) -> None:
-    out = df.copy()
-    for c in PREPARATION_LOG_COLS:
-        if c not in out.columns:
-            out[c] = ""
-        out[c] = out[c].fillna("").astype(str).str.strip()
-    write_csv_atomic(out[PREPARATION_LOG_COLS], PREPARATION_LOG_CSV)
 
 
 def is_prepared_for_plan(prep_df, *, d, student_id, slot) -> bool:
@@ -1548,6 +1550,126 @@ def set_preparation_status(
             out = pd.concat([out, pd.DataFrame(rows)], ignore_index=True)
 
     return out[PREPARATION_LOG_COLS].fillna("")
+
+
+def render_attendance_preparation(
+    day, sid, label, slots, prep_records, prep_signature,
+    *, day_seats, occupants, editable_seats, prep_readable,
+):
+    """Save the preparation check and any selected seats as one operation."""
+    current = all(
+        is_prepared_for_plan(prep_records, d=day, student_id=sid, slot=slot)
+        for slot in (slots or [""])
+    )
+    prep_key = f"prep_done_{day}_{sid}"
+    seat_prefix = f"prep_seat_{day}_{sid}_"
+    action_key = f"{prep_key}_action"
+    draft_key = f"{prep_key}_draft"
+    error_key = f"{prep_key}_error"
+    action = st.session_state.pop(action_key, "")
+    seat_slots = [slot for slot in slots if editable_seats and slot in PREPARATION_SEAT_SLOTS]
+    saved_seats = {}
+    if seat_slots:
+        try:
+            saved_seats = saved_preparation_seat_numbers(
+                day_seats, day=day, student_id=sid, normalize_slot=normalize_slot,
+            )
+        except ValueError as exc:
+            st.caption(str(exc))
+            seat_slots = []
+
+    version = (seat_assignments_signature if seat_slots else None, tuple(slots), current)
+    previous = st.session_state.get(draft_key)
+    if previous is not None and previous[0] != version:
+        had_choices = any(
+            st.session_state.get(seat_prefix + slot, number) != number
+            for slot, number in previous[1].items()
+        )
+        for slot in PREPARATION_SEAT_SLOTS:
+            st.session_state.pop(seat_prefix + slot, None)
+        st.session_state.pop(prep_key, None)
+        if action or had_choices:
+            st.warning("座席の配置が更新されました。最新の席と準備状況を確認してください。")
+        action = ""
+    st.session_state[draft_key] = (version, {slot: saved_seats.get(slot, "") for slot in seat_slots})
+    error = st.session_state.pop(error_key, "")
+    if error:
+        st.session_state.pop(prep_key, None)
+        st.error(error)
+
+    choices = {}
+    for slot in seat_slots:
+        saved = saved_seats.get(slot, "")
+        options = [""] + [
+            number for number in PREPARATION_SEAT_NUMBERS
+            if number == saved or not occupants.get((slot, number))
+        ]
+        choices[slot] = st.selectbox(
+            f"{slot}コマの席" if len(seat_slots) > 1 else "席",
+            options,
+            index=options.index(saved),
+            key=seat_prefix + slot,
+            format_func=lambda value: f"席{value}" if value else "指定なし",
+            help="席は任意です。空いている席を選べます。",
+        )
+    new_seats = {
+        slot: number for slot, number in choices.items()
+        if number and number != saved_seats.get(slot, "")
+    }
+    checked = st.checkbox(
+        "🧰 準備完了", value=current, key=prep_key, disabled=not prep_readable,
+        help="選んだ席と準備完了を保存します。席が未定でもチェックできます。",
+        on_change=st.session_state.__setitem__, args=(action_key, "prepare"),
+    )
+    if current and new_seats:
+        st.button(
+            "席の変更を保存", key=f"prep_seat_save_{day}_{sid}", disabled=not prep_readable,
+            on_click=st.session_state.__setitem__, args=(action_key, "seats"),
+        )
+    if not prep_readable or not action:
+        return
+
+    writes = []
+    expected = []
+    try:
+        if action == "prepare" and checked != current:
+            preparation = set_preparation_status(
+                prep_records, d=day, student_id=sid, slots=(slots or [""]), prepared=checked,
+            )
+            writes.append((PREPARATION_LOG_CSV, preparation))
+            expected.append((PREPARATION_LOG_CSV, prep_signature))
+        if checked and new_seats:
+            try:
+                saved = pd.read_csv(SEAT_ASSIGNMENTS_CSV, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+            except UnicodeDecodeError:
+                saved = pd.read_csv(SEAT_ASSIGNMENTS_CSV, dtype=str, keep_default_na=False, encoding="cp932")
+            updated = apply_preparation_seat_choices(
+                saved, day=day, student_id=sid, choices=new_seats,
+                normalize_slot=normalize_slot,
+            )
+            writes.append((SEAT_ASSIGNMENTS_CSV, updated))
+            expected.append((SEAT_ASSIGNMENTS_CSV, seat_assignments_signature))
+        if not writes:
+            return
+        save_classroom_csv_batch(writes, expected_signatures=expected)
+    except ValueError as exc:
+        st.session_state[error_key] = str(exc)
+        st.rerun()
+    except OSError:
+        st.session_state[error_key] = "準備や座席の変更を保存できませんでした。最新の記録を確認してください。"
+        st.rerun()
+
+    if action == "seats":
+        message = "座席を保存しました。"
+    elif not checked:
+        message = "未準備に戻しました。"
+    elif new_seats:
+        message = "準備完了と座席を保存しました。"
+    else:
+        message = "準備済みにしました。"
+    st.session_state.pop(draft_key, None)
+    st.session_state["preparation_flash"] = f"{label}｜{message}"
+    st.rerun()
 
 
 # =========================================================
@@ -3782,6 +3904,7 @@ def _read_csv_cached_core(
     mtime_ns: int,
     size: int,
     text_columns: tuple[str, ...] = (),
+    file_identity: tuple[int, int] | None = None,
 ) -> pd.DataFrame:
     """更新時刻とサイズをキーに含め、変更されたCSVを読み直す。"""
     return _read_csv_file(path_str, encoding, text_columns)
@@ -3819,6 +3942,7 @@ def safe_read_csv(
     show_message: bool = True,
     encoding: str = "utf-8",
     text_columns: tuple[str, ...] = (),
+    track_replacement: bool = False,
 ) -> pd.DataFrame:
     """CSVを安全に読み込むヘルパー。
 
@@ -3844,6 +3968,7 @@ def safe_read_csv(
         else:
             df = _read_csv_cached_core(
                 str(path), encoding, int(stat.st_mtime_ns), int(stat.st_size), text_columns,
+                (stat.st_dev, stat.st_ino) if track_replacement else None,
             )
         df = df.copy()
     except Exception as e:
@@ -6695,12 +6820,15 @@ SEAT_ASSIGNMENT_COLS = ["date", "slot", "seat_no", "student_id", "note"]
 if not SEAT_ASSIGNMENTS_CSV.exists():
     write_csv_atomic(pd.DataFrame(columns=SEAT_ASSIGNMENT_COLS), SEAT_ASSIGNMENTS_CSV)
 
+seat_assignments_signature = classroom_file_signature(SEAT_ASSIGNMENTS_CSV)
 seat_assignments = safe_read_csv(
     SEAT_ASSIGNMENTS_CSV,
     SEAT_ASSIGNMENT_COLS,
     stop_on_missing=False,
     text_columns=("student_id",),
+    track_replacement=True,
 )
+seat_assignments_readable = set(SEAT_ASSIGNMENT_COLS).issubset(seat_assignments.columns)
 
 # =========================================================
 # 🪑 基本席マスタ
@@ -6946,6 +7074,56 @@ def render_integrated_seat_view(monthly_schedule):
     st.markdown("### 今日の座席配置")
 
     today = dt.date.today().isoformat()
+
+    draft_signature_key = f"seat_draft_signature_{today}"
+    reset_key = f"seat_draft_reset_{today}"
+    draft_prefixes = {
+        "grid": (f"seat_grid_{today}_",),
+        "single": (f"seat_assign_{today}_", f"seat_note_{today}_"),
+    }
+    signatures = st.session_state.get(draft_signature_key, {}).copy()
+    reset_scope = st.session_state.pop(reset_key, None)
+    draft_keys = {}
+    for scope, prefixes in draft_prefixes.items():
+        keys = [key for key in st.session_state if key.startswith(prefixes)]
+        if scope == reset_scope:
+            for key in keys:
+                st.session_state.pop(key, None)
+            keys = []
+        draft_keys[scope] = keys
+        if not keys or scope not in signatures:
+            signatures[scope] = seat_assignments_signature
+    st.session_state[draft_signature_key] = signatures
+    stale_scopes = {scope for scope in signatures if signatures[scope] != seat_assignments_signature}
+    if stale_scopes:
+        st.warning("別の画面で座席が更新されました。最新の配置を読み込んでから保存してください。")
+        if st.button("座席の最新状態を読み込む", key=f"reload_seat_draft_{today}"):
+            for scope in stale_scopes:
+                for key in draft_keys[scope]:
+                    st.session_state.pop(key, None)
+                signatures.pop(scope, None)
+            st.session_state[draft_signature_key] = signatures
+            st.rerun()
+    grid_save_blocked = "grid" in stale_scopes or not seat_assignments_readable
+    single_save_blocked = "single" in stale_scopes or not seat_assignments_readable
+
+    def save_seat_table(proposed, scope):
+        try:
+            updated = preserve_ineligible_seat_history(
+                seat_assignments, proposed, today, _seat_page_active_ids,
+            )
+            save_classroom_csv_batch(
+                [(SEAT_ASSIGNMENTS_CSV, updated)],
+                expected_signatures=[(SEAT_ASSIGNMENTS_CSV, seat_assignments_signature)],
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+            return False
+        except OSError:
+            st.error("座席の変更を保存できませんでした。最新の配置を確認してください。")
+            return False
+        st.session_state[reset_key] = scope
+        return True
 
     seat_slot_label_map = build_slot_label_map(timeslots)
     seat_display_slot_options = ["1", "2", "3", "4", "5", "6", "7"]
@@ -7408,8 +7586,11 @@ def render_integrated_seat_view(monthly_schedule):
 
 
         current_by_seat = {}
+        notes_by_seat = {}
         for _, r in registration_today_seats.iterrows():
-            current_by_seat[str(r.get("seat_no", "")).strip()] = str(r.get("student_id", "")).strip()
+            number = str(r.get("seat_no", "")).strip()
+            current_by_seat[number] = str(r.get("student_id", "")).strip()
+            notes_by_seat[number] = str(r.get("note", "")).strip()
 
 
 
@@ -7420,7 +7601,14 @@ def render_integrated_seat_view(monthly_schedule):
             current_sid = current_by_seat.get(seat_no, "")
             default_index = seat_student_ids.index(current_sid) if current_sid in seat_student_ids else 0
 
-            if current_sid and current_sid not in _seat_page_active_ids and current_sid != "__RESERVED__":
+            if current_sid == "__RESERVED__":
+                st.caption(f"席{seat_no}: 使用予定")
+                new_seat_rows.append({
+                    "date": today, "slot": seat_register_slot, "seat_no": seat_no,
+                    "student_id": current_sid, "note": notes_by_seat[seat_no],
+                })
+                continue
+            if current_sid and current_sid not in _seat_page_active_ids:
                 st.caption(f"席{seat_no}: {student_name_map.get(current_sid, current_sid)}（在籍対象外・保存済み配置を保持）")
                 continue
 
@@ -7435,7 +7623,7 @@ def render_integrated_seat_view(monthly_schedule):
 
             note = st.text_input(
                 f"席{seat_no} メモ",
-                value="",
+                value=notes_by_seat.get(seat_no, ""),
                 key=f"seat_note_{today}_{seat_register_slot}_{seat_no}",
                 placeholder="例：2コマ連続、自習あり、準備済み など"
             )
@@ -7451,7 +7639,9 @@ def render_integrated_seat_view(monthly_schedule):
                 })
 
 
-        if st.button("💾 今日の席を保存", key=f"save_seats_{today}_{seat_register_slot}"):
+        if st.button(
+            "💾 今日の席を保存", key=f"save_seats_{today}_{seat_register_slot}", disabled=single_save_blocked,
+        ) and not single_save_blocked:
             # =========================================
             # 重複チェック（同じコマで同じ生徒が複数席）
             # =========================================
@@ -7459,7 +7649,7 @@ def render_integrated_seat_view(monthly_schedule):
             seen_students = set()
             for r in new_seat_rows:
                 sid = str(r.get("student_id", "")).strip()
-                if not sid:
+                if not sid or sid == "__RESERVED__":
                     continue
                 if sid in seen_students:
                     duplicate_errors.append(f"{seat_register_slot}コマで同じ生徒が複数席に入っています")
@@ -7489,17 +7679,10 @@ def render_integrated_seat_view(monthly_schedule):
             save_df = save_df[SEAT_ASSIGNMENT_COLS].fillna("")
 
 
-            try:
-                save_df = preserve_ineligible_seat_history(seat_assignments, save_df, today, _seat_page_active_ids)
-            except ValueError as exc:
-                st.error(str(exc))
-                st.stop()
-            write_csv_atomic(save_df, SEAT_ASSIGNMENTS_CSV)
-
-
-            st.session_state["seat_display_slot"] = str(target_slot)
-            st.success("今日の席を保存しました。")
-            st.rerun()
+            if save_seat_table(save_df, "single"):
+                st.session_state["seat_display_slot"] = str(target_slot)
+                st.success("今日の席を保存しました。")
+                st.rerun()
 
     st.divider()
     # =====================================================
@@ -7959,7 +8142,9 @@ def render_integrated_seat_view(monthly_schedule):
     )
     st.session_state["seat_auto_conflict_messages"] = conflict_messages
 
-    if st.button("🪄 基本席で自動配置する", key=f"auto_assign_default_seats_{today}"):
+    if st.button(
+        "🪄 基本席で自動配置する", key=f"auto_assign_default_seats_{today}", disabled=grid_save_blocked,
+    ) and not grid_save_blocked:
         if auto_rows:
             applied = 0
 
@@ -8531,7 +8716,9 @@ def render_integrated_seat_view(monthly_schedule):
                 dup_names = [grid_student_labels.get(sid, sid) for sid in dup_students]
                 st.warning(f"{slot}コマで同じ生徒が複数席に入っています：{', '.join(dup_names)}")
 
-    if st.button("💾 今日の配置表を保存", key=f"save_seat_grid_{today}"):
+    if st.button(
+        "💾 今日の配置表を保存", key=f"save_seat_grid_{today}", disabled=grid_save_blocked,
+    ) and not grid_save_blocked:
         others = seat_assignments[
             seat_assignments["date"].astype(str).str.strip() != today
         ].copy()
@@ -8543,16 +8730,9 @@ def render_integrated_seat_view(monthly_schedule):
         save_df = save_df[SEAT_ASSIGNMENT_COLS].fillna("")
 
 
-        try:
-            save_df = preserve_ineligible_seat_history(seat_assignments, save_df, today, _seat_page_active_ids)
-        except ValueError as exc:
-            st.error(str(exc))
-            st.stop()
-        write_csv_atomic(save_df, SEAT_ASSIGNMENTS_CSV)
-
-
-        st.success("今日の配置表を保存しました。")
-        st.rerun()
+        if save_seat_table(save_df, "grid"):
+            st.success("今日の配置表を保存しました。")
+            st.rerun()
 
 if page == "閲覧":
     daily_view_options = ["カリキュラム課題", "検定課題"]
@@ -10345,7 +10525,14 @@ if page == "閲覧":
         if is_attendance_input and not today_display_error:
             st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
     else:
-        preparation_log_df = load_preparation_log().copy()
+        preparation_log_signature = classroom_file_signature(PREPARATION_LOG_CSV)
+        preparation_log_readable = True
+        try:
+            preparation_log_df = load_preparation_log(require_readable=is_attendance_input)
+        except (OSError, ValueError):
+            preparation_log_readable = False
+            preparation_log_df = pd.DataFrame(columns=PREPARATION_LOG_COLS)
+            st.error("準備記録を読み込めませんでした。")
 
         # current merge（最新ログの「done以外」を優先）
         today_view = today_view.merge(
@@ -11557,7 +11744,10 @@ if page == "閲覧":
             _prep_pending_count = max(0, _prep_total - _prep_done_count)
 
             if is_attendance_input:
-                _prep_status_df = load_preparation_log().copy()
+                prep_day_seats = seat_assignments.loc[seat_assignments["date"].eq(str(today))]
+                prep_occupants = preparation_seat_occupants(
+                    prep_day_seats, day=today, normalize_slot=normalize_slot,
+                )
                 st.markdown("### 🧰 今日の準備チェック")
             if _prep_pending_count:
                 st.warning(f"未準備 {_prep_pending_count}人／準備済み {_prep_done_count}人")
@@ -11985,53 +12175,16 @@ if page == "閲覧":
 
 
                                 with c1:
-                                    _plan_rows_for_prep = today_view[
-                                        today_view["student_id"].astype(str).str.strip()
-                                        == str(sid).strip()
-                                    ]
-                                    _prep_slots = [
-                                        normalize_slot(x)
-                                        for x in _plan_rows_for_prep["slot"].tolist()
-                                        if normalize_slot(x)
-                                    ]
-                                    if not _prep_slots:
-                                        _prep_slots = [""]
-
-                                    _prep_current = all(
-                                        is_prepared_for_plan(
-                                            _prep_status_df,
-                                            d=today,
-                                            student_id=sid,
-                                            slot=_slot,
-                                        )
-                                        for _slot in _prep_slots
+                                    render_attendance_preparation(
+                                        today, sid, label, collect_plan_slots_for_student(today_view, sid),
+                                        preparation_log_df, preparation_log_signature,
+                                        day_seats=prep_day_seats, occupants=prep_occupants,
+                                        editable_seats=(
+                                            seat_assignments_readable and sid in today_display_ids
+                                            and normalize_attendance_kind_for_lock(rec_kind) not in ("absence", "cancel")
+                                        ),
+                                        prep_readable=preparation_log_readable,
                                     )
-
-                                    _prep_checked = st.checkbox(
-                                        "🧰 準備完了",
-                                        value=bool(_prep_current),
-                                        key=f"prep_done_{today}_{sid}",
-                                        help="準備が終わったらチェック。外すと未準備へ戻ります。",
-                                    )
-
-                                    if _prep_checked != _prep_current:
-                                        _prep_updated = set_preparation_status(
-                                            _prep_status_df,
-                                            d=today,
-                                            student_id=sid,
-                                            slots=_prep_slots,
-                                            prepared=_prep_checked,
-                                        )
-                                        save_preparation_log(_prep_updated)
-                                        st.session_state["preparation_flash"] = (
-                                            f"{label}を"
-                                            + (
-                                                "準備済みにしました。"
-                                                if _prep_checked
-                                                else "未準備に戻しました。"
-                                            )
-                                        )
-                                        st.rerun()
 
                                 with c3:
                                     opt_labels = [x[1] for x in kind_options]
