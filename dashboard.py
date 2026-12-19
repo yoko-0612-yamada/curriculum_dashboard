@@ -728,21 +728,29 @@ def render_app_navigation(current):
             padding-block: 0.25rem;
             container-type: inline-size;
         }
-        .st-key-app_navigation [data-testid="stHorizontalBlock"] {
+        .st-key-app_navigation_buttons [data-testid="stHorizontalBlock"] {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
         }
         @container (min-width: 30rem) {
-            .st-key-app_navigation [data-testid="stHorizontalBlock"] {
+            .st-key-app_navigation_buttons [data-testid="stHorizontalBlock"] {
                 grid-template-columns: repeat(5, minmax(0, 1fr));
             }
         }
-        .st-key-app_navigation [data-testid="stColumn"] {
+        .st-key-app_navigation_buttons [data-testid="stColumn"],
+        .st-key-attendance_header_status [data-testid="stColumn"] {
             width: 100%;
             min-width: 0;
         }
-        .st-key-app_navigation button { min-height: 44px; padding: 6px 8px; }
-        .st-key-app_navigation button p { font-size: 16px; overflow-wrap: anywhere; }
+        .st-key-app_navigation_buttons button { min-height: 44px; padding: 6px 8px; }
+        .st-key-app_navigation_buttons button p { font-size: 16px; overflow-wrap: anywhere; }
+        .st-key-attendance_header_status [data-testid="stHorizontalBlock"] {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.375rem;
+        }
+        .st-key-attendance_header_status button { min-height: 38px; padding: 4px 6px; }
+        .st-key-attendance_header_status button p { font-size: 0.875rem; overflow-wrap: anywhere; }
 
         @media (max-width: 40rem) {
             .stMain { --fixed-save-space: 12rem; }
@@ -762,10 +770,32 @@ def render_app_navigation(current):
         }
         </style>
         """)
-        for column, label in zip(st.columns(5, gap="small"), ("出席", "進捗", "座席", "カレンダー", "確認")):
-            column.button(label, key=f"app_nav_{label}", width="stretch",
-                          type="primary" if current == label else "secondary",
-                          on_click=navigate_app, args=(label,))
+        with st.container(key="app_navigation_buttons"):
+            for column, label in zip(st.columns(5, gap="small"), ("出席", "進捗", "座席", "カレンダー", "確認")):
+                column.button(label, key=f"app_nav_{label}", width="stretch",
+                              type="primary" if current == label else "secondary",
+                              on_click=navigate_app, args=(label,))
+        if current == "出席":
+            with st.container(key="attendance_header_status"):
+                return st.columns(2, gap="small")
+
+
+def render_attendance_missing_progress(column, missing_ids, names, *, enrollment_error):
+    label = "進捗未登録 要確認" if enrollment_error else f"進捗未登録 {len(missing_ids)}件"
+    with column.popover(label, key="attendance_missing_progress", width="stretch", wrap=True):
+        if enrollment_error:
+            st.warning("在籍日付エラーがあります。今日の入力状況も確認してください。")
+        if missing_ids:
+            st.markdown("**最優先：進捗未登録**")
+            for sid in missing_ids:
+                name = names.get(sid, "")
+                student_label = f"{sid}｜{name}" if name else sid
+                if st.button(f"⚠ {student_label} を開く", key=f"jump_missing_{sid}"):
+                    st.session_state["pending_sidebar_student_id"] = sid
+                    st.session_state["pending_input_mode"] = "進捗登録"
+                    st.rerun()
+        elif not enrollment_error:
+            st.info("今日の進捗未登録はありません。")
 
 
 # 非表示widgetの掃除で、移動先選択に必要な既存値を失わない。
@@ -8257,7 +8287,9 @@ if page == "閲覧":
             )) or _progress_key == "view_mode_trial":
                 st.session_state[_progress_key] = st.session_state[_progress_key]
 
-    render_app_navigation("出席" if is_attendance_input else "進捗" if is_progress_input else "確認")
+    attendance_header = render_app_navigation(
+        "出席" if is_attendance_input else "進捗" if is_progress_input else "確認"
+    )
 
     sidebar_view_mode = ""
     if is_attendance_input:
@@ -8739,11 +8771,11 @@ if page == "閲覧":
     if _summary_sub_other_pending:
         _summary_message += f"　サブ課題の確認待ち（その他の日付）：{_summary_sub_other_pending}件"
 
-    if is_attendance_input:
-        st.markdown(
-            f'        <div style="\n            background: linear-gradient(90deg, #f1e8ff 0%, #eadcff 100%);\n            border: 2px solid #8b5cf6;\n            border-radius: 14px;\n            padding: 16px 20px;\n            margin: 4px 0 18px 0;\n            color: #3b1d70;\n        ">\n          <div style="font-size:1.12rem; font-weight:800; margin-bottom:5px;">🟣 最終確認｜今日の入力状況</div>\n          <div style="font-size:1.02rem; font-weight:650;">{_summary_message}</div>\n        </div>',
-            unsafe_allow_html=True,
-        )
+    if attendance_header is not None:
+        with attendance_header[1].popover(
+            "今日の入力状況", key="attendance_input_summary", width="stretch", wrap=True,
+        ):
+            st.markdown(f"**最終確認｜今日の入力状況**\n\n{_summary_message}")
 
     # =========================================================
     # 出席カードと課題候補に使う、本日受験する生徒と級
@@ -9965,6 +9997,10 @@ if page == "閲覧":
     if today_view.empty:
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
+        if attendance_header is not None:
+            render_attendance_missing_progress(
+                attendance_header[0], (), {}, enrollment_error=bool(today_display_error or _today_unfinished_error),
+            )
         if is_attendance_input and not today_display_error:
             st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
     else:
@@ -11225,6 +11261,10 @@ if page == "閲覧":
             if not ids_in_today:
                 if is_attendance_input:
                     st.info("今日の予定の生徒が見つからないため、出席記録は表示できません。")
+                if attendance_header is not None:
+                    render_attendance_missing_progress(
+                        attendance_header[0], (), {}, enrollment_error=bool(today_display_error or _today_unfinished_error),
+                    )
             else:
                 # id -> name
                 name_map = {}
@@ -11398,17 +11438,11 @@ if page == "閲覧":
                     
                     today_view.drop(columns=["_pending_mark", "_missing_mark"], errors="ignore", inplace=True)
 
-                if is_attendance_input and missing_progress_ids:
-                    st.markdown("### ⚠ 最優先：進捗未登録")
-                    st.warning(f"{len(missing_progress_ids)} 件あります")
-
-                    for sid in missing_progress_ids:
-                        nm = name_map.get(sid, "")
-                        label = f"{sid}｜{nm}" if nm else sid
-                        if st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}"):
-                            st.session_state["pending_sidebar_student_id"] = sid
-                            st.session_state["pending_input_mode"] = "進捗登録"
-                            st.rerun()
+                if attendance_header is not None:
+                    render_attendance_missing_progress(
+                        attendance_header[0], missing_progress_ids, name_map,
+                        enrollment_error=bool(today_display_error or _today_unfinished_error),
+                    )
                                 
                 if is_daily_input and daily_input_mode == "出席登録":
                     # d315:

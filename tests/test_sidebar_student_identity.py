@@ -68,3 +68,50 @@ class SidebarStudentIdentityTests(unittest.TestCase):
         self.assert_no_exception()
         self.assertEqual(self.app.sidebar.selectbox(key="sidebar_student").value, "（全員）")
         self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "")
+
+    def attendance_header_details(self):
+        nav = self.app.main.get_by_key("app_navigation")
+        return nav.get_by_key("attendance_header_status").get("popover")
+
+    def test_header_popovers_keep_the_summary_and_exact_missing_student(self):
+        self.fixture.write("attendance_log.csv", [
+            dict(student_id="2", date=self.today, kind="lesson"),
+        ])
+        self.app.run()
+        self.assert_no_exception()
+
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.key, "attendance_missing_progress")
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 1件")
+        self.assertEqual(summary.key, "attendance_input_summary")
+        self.assertEqual(summary.proto.popover.label, "今日の入力状況")
+        self.assertEqual([button.key for button in missing.button], ["jump_missing_2"])
+        self.assertIn("出欠 1 / 進捗 1 / サブ 0 / タイピング 1", summary.markdown[0].value)
+        self.assertEqual(len([node for node in self.app.markdown if "最終確認｜今日の入力状況" in node.value]), 1)
+
+        missing.button(key="jump_missing_2").click().run()
+        self.assert_no_exception()
+        self.assertEqual(self.app.button(key="app_nav_進捗").proto.type, "primary")
+        self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "2")
+        for screen in ("進捗", "確認", "座席", "カレンダー"):
+            with self.subTest(screen=screen):
+                self.app.button(key=f"app_nav_{screen}").click().run()
+                self.assert_no_exception()
+                self.assertFalse(self.app.main.get_by_key("app_navigation").get("popover"))
+
+    def test_header_popovers_handle_an_empty_schedule_and_enrollment_error(self):
+        self.fixture.write("monthly_schedule.csv", [])
+        self.app.run()
+        self.assert_no_exception()
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 0件")
+        self.assertIn("今日の進捗未登録はありません", missing.info[0].value)
+        self.assertIn("すべて入力済み", summary.markdown[0].value)
+
+        self.fixture.write("students.csv", [dict(self.students[0], join_date="invalid"), self.students[1]])
+        self.app.run()
+        self.assert_no_exception()
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 要確認")
+        self.assertTrue(missing.warning)
+        self.assertIn("在籍日付エラー", summary.markdown[0].value)
