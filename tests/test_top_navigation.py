@@ -189,6 +189,12 @@ class TopNavigationTests(unittest.TestCase):
 
         self.nav('出席')
         key = f'att_save_{today}_DEMO001'
+        month_count = int(past[:7] == today[:7])
+        self.assertTrue(any(m.value.startswith('**🟡 未確認｜') for m in self.at.markdown))
+        self.assertIn(
+            f'今月の授業実績回数：{month_count}回（今日の授業後は {month_count + 1}回）',
+            [m.value for m in self.at.caption],
+        )
         self.at.selectbox(key=f'att_lesson_count_d410_{today}_DEMO001').set_value(2).run()
         self.check()
         self.assertTrue(any('回数不一致' in w.value for w in self.at.warning))
@@ -203,6 +209,11 @@ class TopNavigationTests(unittest.TestCase):
         self.assertNotIn(key, {b.key for b in self.at.button})
 
         self.at.checkbox(key=f'att_show_done_{today}').check().run()
+        self.check()
+        self.assertEqual(sum(m.value.startswith('**✅ 確認済み｜') for m in self.at.markdown), 1)
+        captions = [m.value for m in self.at.caption]
+        self.assertIn(f'今月の授業実績回数：{month_count + 2}回', captions)
+        self.assertFalse(any('本日は記録済み' in value for value in captions))
         self.at.selectbox(key=f'att_lesson_count_d410_{today}_DEMO001').set_value(1).run()
         self.at.text_input(key=f'att_memo_{today}_DEMO001').set_value('訂正後').run()
         self.at.checkbox(key=f'att_open_after_save_{today}').check().run()

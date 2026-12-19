@@ -11590,8 +11590,6 @@ if page == "閲覧":
                                     badge += f"（今日の授業後は {would_be}回）"
                                 else:
                                     badge += f"（今日 {_today_planned_lesson_count}回予定 → 授業後は {would_be}回）"
-                            else:
-                                badge += "（本日は記録済み）"
 
 
                             with st.container():
