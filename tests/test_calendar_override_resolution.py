@@ -48,6 +48,59 @@ class OverrideResolutionTests(RegressionCase):
         self.assertEqual(len(resolved),4)
         self.assertEqual(len(resolved[resolved.action.eq('キャンセル')]),3)
         pd.testing.assert_frame_equal(ov,before)
+    def test_date_parsing_reuses_exact_spellings_without_changing_history(self):
+        iso = '2026-12-13'
+        slash = '2026/12/13'
+        invalid = '日付不明'
+        padded_invalid = f' {invalid} '
+        history = pd.DataFrame([
+            ('002', iso, '1', 'キャンセル'),
+            ('2', iso, '1', 'キャンセル'),
+            ('002', slash, '01', '追加'),
+            ('002', padded_invalid, '2', 'キャンセル'),
+            ('002', invalid, '2.0', '時間変更'),
+            ('002', padded_invalid, '2', '追加'),
+            ('002', '', '3', 'キャンセル'),
+            ('2', '', '3', '追加'),
+            ('002', '', '3', '追加'),
+            ('002', iso, '4', 'キャンセル'),
+            ('002', iso, '5', '追加'),
+            ('002', iso, '5', 'キャンセル'),
+        ], columns=['student_id', 'date', 'slot', 'action'],
+           index=[8, 1, 6, 6, 7, 9, 1, 4, 5, 2, 0, 3])
+        original = history.copy(deep=True)
+
+        with patch.object(pd, 'to_datetime', wraps=pd.to_datetime) as parse:
+            resolved = self.call('resolve_schedule_override_history', history)
+        self.assertCountEqual(
+            [call.args[0] for call in parse.call_args_list],
+            [iso, slash, invalid, padded_invalid, ''],
+        )
+        pd.testing.assert_frame_equal(resolved, original.iloc[[1, 2, 4, 5, 7, 8, 9, 10, 11]])
+        pd.testing.assert_frame_equal(history, original)
+
+        # Removing the later addition makes the earlier cancellation effective again.
+        corrected = original.iloc[[0, 1, *range(3, len(original))]]
+        with patch.object(pd, 'to_datetime', wraps=pd.to_datetime) as parse:
+            resolved = self.call('resolve_schedule_override_history', corrected)
+        self.assertCountEqual(
+            [call.args[0] for call in parse.call_args_list],
+            [iso, invalid, padded_invalid, ''],
+        )
+        pd.testing.assert_frame_equal(resolved, original.iloc[[0, 1, 4, 5, 7, 8, 9, 10, 11]])
+
+    def test_date_parsing_keeps_non_text_values_distinct_from_text(self):
+        history = pd.DataFrame([
+            ('002', 1, '1', 'キャンセル'),
+            ('002', '1', '1', '追加'),
+            ('2', pd.Timestamp('2026-12-13T23:15:00-05:00'), '2', 'キャンセル'),
+            ('2', '2026/12/13', '2', '追加'),
+        ], columns=['student_id', 'date', 'slot', 'action'])
+
+        resolved = self.call('resolve_schedule_override_history', history)
+
+        pd.testing.assert_frame_equal(resolved, history.iloc[[0, 1, 3]])
+
     def test_correction_removal_does_not_invent_replacement(self):
         # Existing correction removes the erroneous addition, preserving cancellation.
         ov=self.history(['キャンセル','追加'])

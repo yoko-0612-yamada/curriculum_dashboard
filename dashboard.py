@@ -2457,10 +2457,25 @@ def resolve_schedule_override_history(overrides_df):
     for col in ["student_id", "date", "slot", "action"]:
         if col not in rows.columns:
             rows[col] = ""
+
+    # 生の表記ごとに、この履歴の中だけで日付の変換結果を再利用する。
+    dates_by_text: dict[str, str] = {}
+
+    def date_key(value):
+        is_text = isinstance(value, str)
+        if is_text and value in dates_by_text:
+            return dates_by_text[value]
+        normalized = (
+            pd.Timestamp(value).strftime("%Y-%m-%d")
+            if pd.notna(pd.to_datetime(value, errors="coerce")) else str(value).strip()
+        )
+        if is_text:
+            dates_by_text[value] = normalized
+        return normalized
+
     keys = list(zip(
         rows["student_id"].fillna("").astype(str).str.strip(),
-        rows["date"].map(lambda v: pd.Timestamp(v).strftime("%Y-%m-%d")
-                         if pd.notna(pd.to_datetime(v, errors="coerce")) else str(v).strip()),
+        rows["date"].map(date_key),
         rows["slot"].map(normalize_slot),
     ))
     actions = rows["action"].map(normalize_action_value).tolist()
