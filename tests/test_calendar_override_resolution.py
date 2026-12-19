@@ -1,6 +1,7 @@
 """Cancellation history must not suppress a later replacement."""
 import datetime as dt
 import json
+from unittest.mock import Mock, patch
 
 import pandas as pd
 from .support import RegressionCase, Stopped
@@ -94,13 +95,22 @@ class OverrideResolutionTests(RegressionCase):
                 'prepare_monthly_calendar_days', dt.date(2026, 12, 1), dt.date(2026, 12, 31),
                 monthly, resolved, confirmation,
             )
+            calendar_inputs = self.call('_prepare_daily_plan_inputs', students, self.empty, include_inactive=True)
             for day in (first, second, confirmed_empty, unconfirmed):
                 with self.subTest(day=day, slash_dates=slash_dates):
                     args = (day, students, weekly, monthly, history, self.empty)
                     kwargs = dict(resolved_overrides_df=resolved)
-                    shared = dict(kwargs, prepared_calendar_day=prepared[day])
-                    display = self.call('build_daily_plan_for_date', *args, include_inactive=True, **shared)
-                    warnings = self.call('schedule_duplicate_rows', *args, **shared)
+                    base_plan = self.call('_prepare_daily_base_plan', dt.date.fromisoformat(day), weekly,
+                                          monthly, calendar_inputs[1], prepared_calendar_day=prepared[day])
+                    base_before = base_plan.copy(deep=True)
+                    shared = dict(kwargs, prepared_calendar_day=prepared[day],
+                                  prepared_calendar_inputs=calendar_inputs, prepared_base_plan=base_plan)
+                    forbidden = Mock(side_effect=AssertionError('準備済みの基本予定を再計算しました'))
+                    with patch.dict(self.ns, _prepare_daily_base_plan=forbidden):
+                        display = self.call('build_daily_plan_for_date', *args, include_inactive=True, **shared)
+                        warnings = self.call('schedule_duplicate_rows', *args, **shared)
+                    forbidden.assert_not_called()
+                    pd.testing.assert_frame_equal(base_plan, base_before)
                     pd.testing.assert_frame_equal(
                         display, self.call('build_daily_plan_for_date', *args, include_inactive=True, **kwargs),
                     )
