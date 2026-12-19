@@ -43,6 +43,81 @@ class OverrideReuseTests(RegressionCase):
         active = self.call("_active_plan_rows", pd.concat(plans, ignore_index=True))
         self.assertEqual(active["date"].tolist(), ["2026-12-06", "2026-12-13"])
 
+    def test_calendar_display_and_warnings_reuse_prepared_students_and_timeslots(self):
+        students = pd.DataFrame([
+            dict(student_id=" 002 ", display_name=" 架空生徒A ", is_active="false"),
+            dict(student_id="2", display_name="架空生徒B", is_active="true"),
+        ])
+        timeslots = pd.DataFrame([
+            dict(weekday=" 日 ", slot="1.0", start=" 09:05 ", end=" 10:05 "),
+            dict(weekday="日", slot="1", start="11:05", end="12:05"),
+            dict(weekday="日", slot="2", start="13:05", end="14:05"),
+        ])
+        monthly = pd.DataFrame([
+            dict(student_id="2", date="2026-12-06", slot="2", session_type="自習", source="固定"),
+            dict(student_id="002", date="2026-12-13", slot="1", session_type="授業", source="固定"),
+            dict(student_id="002", date="2026-12-13", slot="1.0", session_type="自習", source="手動"),
+            dict(student_id="2", date="2026-12-13", slot="1", session_type="授業", source="固定"),
+        ])
+        history = pd.DataFrame([
+            dict(student_id="2", date="2026-12-06", slot="2", action="時間変更",
+                 session_type="授業", note="座席予約連携 R / 種別変更 / 自習→授業"),
+            dict(student_id="2", date="2026-12-13", slot="1", action="キャンセル",
+                 session_type="授業", note="座席予約連携 R / 元予定取消"),
+        ])
+        resolved = self.call("resolve_schedule_override_history", history)
+        days = self.call("prepare_monthly_calendar_days", "2026-12-01", "2026-12-31",
+                         monthly, resolved, {"confirmed_months": ["2026-12"], "confirmed_dates": []})
+        originals = [frame.copy(deep=True) for frame in (students, timeslots, monthly, history, resolved)]
+
+        def for_day(day, **kwargs):
+            args = (day, students, self.empty, monthly, history, timeslots)
+            return (
+                self.call("build_daily_plan_for_date", *args, include_inactive=True,
+                          prepared_calendar_day=days[day], **kwargs),
+                self.call("schedule_duplicate_rows", *args, prepared_calendar_day=days[day], **kwargs),
+            )
+
+        sample_days = ("2026-12-06", "2026-12-13", "2026-12-20")
+        expected = {day: for_day(day) for day in sample_days}
+        original_plan_args = ("2026-12-13", students, self.empty, monthly, self.empty, timeslots)
+        expected_original = self.call("build_daily_plan_for_date", *original_plan_args, include_inactive=True)
+        prepared = Mock(wraps=self.ns["_prepare_daily_plan_inputs"])
+        with patch.dict(self.ns, _prepare_daily_plan_inputs=prepared):
+            context = self.call("_prepare_daily_plan_inputs", students, timeslots, include_inactive=True)
+            base_students, active_ids, slot_times = context
+            base_before = base_students.copy(deep=True)
+            ids_before = active_ids.copy()
+            times_before = slot_times.copy(deep=True)
+            for day in sample_days:
+                with self.subTest(day=day):
+                    for new, old in zip(for_day(day, prepared_calendar_inputs=context), expected[day]):
+                        pd.testing.assert_frame_equal(new, old)
+            original_plan = self.call("build_daily_plan_for_date", *original_plan_args, include_inactive=True,
+                                      prepared_calendar_inputs=context)
+            pd.testing.assert_frame_equal(original_plan, expected_original)
+
+        prepared.assert_called_once()
+        pd.testing.assert_frame_equal(base_students, base_before)
+        self.assertEqual(active_ids, ids_before)
+        pd.testing.assert_frame_equal(slot_times, times_before)
+        for new, old in zip((students, timeslots, monthly, history, resolved), originals):
+            pd.testing.assert_frame_equal(new, old)
+
+        moved, _ = expected["2026-12-06"]
+        self.assertEqual(moved[["student_id", "session_type", "source"]].values.tolist(),
+                         [["2", "授業", "schedule_overrides"]])
+        display, warning = expected["2026-12-13"]
+        self.assertEqual(display[display["student_id"].eq("2")]["override_status"].tolist(),
+                         ["キャンセル"])
+        active = self.call("_active_plan_rows", display)
+        self.assertEqual(active[["student_id", "session_type", "source", "start"]].values.tolist(),
+                         [["002", "自習", "手動", "09:05"]])
+        self.assertEqual(warning[["student_id", "slot", "session_type", "start"]].values.tolist(),
+                         [["002", "1", "授業", "09:05"], ["002", "1", "自習", "09:05"]])
+        self.assertEqual(original_plan[original_plan["student_id"].eq("2")]["session_type"].tolist(), ["授業"])
+        self.assertTrue(all(frame.empty for frame in expected["2026-12-20"]))
+
     def test_month_builder_resolves_once_without_explicit_snapshot(self):
         history = self.history(["キャンセル", "追加"])
         resolver = Mock(wraps=self.ns["resolve_schedule_override_history"])

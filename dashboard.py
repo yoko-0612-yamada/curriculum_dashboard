@@ -2674,13 +2674,15 @@ def require_unique_schedule_slot(day, sid, slot, students_df, weekly_df, monthly
 
 
 def schedule_duplicate_rows(day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
-                            *, resolved_overrides_df=None, prepared_calendar_day=None):
+                            *, resolved_overrides_df=None, prepared_calendar_day=None,
+                            prepared_calendar_inputs=None):
     """既存データは変更せず、有効な重複を警告用に検出する。"""
     plan = _active_plan_rows(build_daily_plan_for_date(
         day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
         include_inactive=True, preserve_conflicts=True,
         resolved_overrides_df=resolved_overrides_df,
         prepared_calendar_day=prepared_calendar_day,
+        prepared_calendar_inputs=prepared_calendar_inputs,
     ))
     return plan[plan.duplicated(["student_id", "date", "slot"], keep=False)].copy()
 
@@ -3909,6 +3911,42 @@ def prepare_monthly_calendar_days(month_start, month_end, monthly_schedule_df,
     }
 
 
+def _prepare_daily_plan_inputs(students_df, timeslots_df, *, include_inactive: bool, enrollment_date=None):
+    if students_df is None or not {"student_id", "display_name"}.issubset(students_df.columns):
+        raise ValueError("日次予定の生徒マスタを取得できていません")
+    base_students = students_df.copy()
+    for c in ["student_id", "display_name", "grade", "number_of_times", "join_date", "is_active"]:
+        if c not in base_students.columns:
+            base_students[c] = ""
+    base_students["student_id"] = base_students["student_id"].fillna("").astype(str).str.strip()
+    base_students["display_name"] = base_students["display_name"].fillna("").astype(str).str.strip()
+
+    if enrollment_date is not None:
+        # 日付はis_activeより優先。include_inactiveでも期間制限は解除しない。
+        base_students = base_students[student_enrollment_mask(base_students, enrollment_date)].copy()
+    elif not include_inactive and "is_active" in base_students.columns:
+        base_students = base_students[
+            base_students["is_active"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .replace("", "true")
+            .isin(["true", "1", "yes"])
+        ].copy()
+
+    active_ids = set(base_students["student_id"].astype(str).str.strip())
+    ts = timeslots_df.copy() if timeslots_df is not None else pd.DataFrame()
+    for c in ["weekday", "slot", "start", "end"]:
+        if c not in ts.columns:
+            ts[c] = ""
+        ts[c] = ts[c].fillna("").astype(str).str.strip()
+    if not ts.empty:
+        ts["slot"] = ts["slot"].map(normalize_slot)
+        ts = ts.drop_duplicates(subset=["weekday", "slot"], keep="first")
+    return base_students, active_ids, ts
+
+
 def build_daily_plan_for_date(
     target_date,
     students_df: pd.DataFrame,
@@ -3922,6 +3960,7 @@ def build_daily_plan_for_date(
     preserve_conflicts: bool = False,
     resolved_overrides_df: pd.DataFrame | None = None,
     prepared_calendar_day: dict | None = None,
+    prepared_calendar_inputs: tuple[pd.DataFrame, set[str], pd.DataFrame] | None = None,
 ) -> pd.DataFrame:
     """
     date × student_id × slot の予定を1か所で作る共通関数。
@@ -3938,6 +3977,7 @@ def build_daily_plan_for_date(
     resolved_overrides_df は同じ履歴から今回の画面再構築中に解決した結果。
     履歴を追加・変更した場合は渡さず再解決する。渡された結果は変更しない。
     prepared_calendar_day はカレンダー内の同じ日付の描画・警告専用。
+    prepared_calendar_inputs は同じ画面更新の生徒情報・コマ時刻を共有する読み取り専用の入力。
     """
     weekday_map_local = ["月", "火", "水", "木", "金", "土", "日"]
 
@@ -3957,42 +3997,12 @@ def build_daily_plan_for_date(
     target_str = target_date_obj.strftime("%Y-%m-%d")
     target_wd = weekday_map_local[target_date_obj.weekday()]
 
-    # 生徒マスタ（在籍中だけを基本にする）
-    if students_df is None or not {"student_id", "display_name"}.issubset(students_df.columns):
-        raise ValueError("日次予定の生徒マスタを取得できていません")
-    base_students = students_df.copy()
-    for c in ["student_id", "display_name", "grade", "number_of_times", "join_date", "is_active"]:
-        if c not in base_students.columns:
-            base_students[c] = ""
-    base_students["student_id"] = base_students["student_id"].fillna("").astype(str).str.strip()
-    base_students["display_name"] = base_students["display_name"].fillna("").astype(str).str.strip()
-
-    if apply_enrollment_dates:
-        # 日付はis_activeより優先。include_inactiveでも期間制限は解除しない。
-        # 取消表示用履歴の復元・保存済みCSV自体の変更は行わない。
-        base_students = base_students[student_enrollment_mask(base_students, target_date_obj)].copy()
-    elif not include_inactive and "is_active" in base_students.columns:
-        base_students = base_students[
-            base_students["is_active"]
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .str.lower()
-            .replace("", "true")
-            .isin(["true", "1", "yes"])
-        ].copy()
-
-    active_ids = set(base_students["student_id"].astype(str).str.strip())
-
-    # コマ時刻
-    ts = timeslots_df.copy() if timeslots_df is not None else pd.DataFrame()
-    for c in ["weekday", "slot", "start", "end"]:
-        if c not in ts.columns:
-            ts[c] = ""
-        ts[c] = ts[c].fillna("").astype(str).str.strip()
-    if not ts.empty:
-        ts["slot"] = ts["slot"].map(normalize_slot)
-        ts = ts.drop_duplicates(subset=["weekday", "slot"], keep="first")
+    if prepared_calendar_inputs is None or apply_enrollment_dates or not include_inactive:
+        prepared_calendar_inputs = _prepare_daily_plan_inputs(
+            students_df, timeslots_df, include_inactive=include_inactive,
+            enrollment_date=target_date_obj if apply_enrollment_dates else None,
+        )
+    base_students, active_ids, ts = prepared_calendar_inputs
 
     # まず月スケジュールを確認
     if prepared_calendar_day is None:
@@ -23003,6 +23013,7 @@ elif page == "管理（入力）":
                 _prepared_calendar_days = prepare_monthly_calendar_days(
                     month_start, month_end, monthly_schedule, _calendar_resolved_overrides, confirmation,
                 )
+                _prepared_calendar_inputs = _prepare_daily_plan_inputs(students, timeslots, include_inactive=True)
                 _calendar_rows = []
                 for _day_ts in pd.date_range(month_start, month_end, freq="D"):
                     _day = _day_ts.date()
@@ -23015,6 +23026,7 @@ elif page == "管理（入力）":
                         timeslots,
                         include_inactive=True,
                         prepared_calendar_day=_prepared_calendar_days[_day.isoformat()],
+                        prepared_calendar_inputs=_prepared_calendar_inputs,
                     )
                     if _plan is None or _plan.empty:
                         continue
@@ -23111,6 +23123,7 @@ elif page == "管理（入力）":
                                 pd.DataFrame(columns=["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]),
                                 timeslots,
                                 include_inactive=True,
+                                prepared_calendar_inputs=_prepared_calendar_inputs,
                             )
                             _base_match = pd.DataFrame()
                             if _base is not None and not _base.empty:
@@ -23654,6 +23667,7 @@ elif page == "管理（入力）":
                         _check_day.date(), students, pd.DataFrame(), monthly_schedule,
                         schedule_overrides, timeslots,
                         prepared_calendar_day=_prepared_calendar_days[_check_day.date().isoformat()],
+                        prepared_calendar_inputs=_prepared_calendar_inputs,
                     )
                     if not _duplicates.empty:
                         duplicate_days.extend(
