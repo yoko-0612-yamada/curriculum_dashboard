@@ -332,7 +332,7 @@ import re
 import streamlit as st
 import textwrap
 
-from classroom_csv import write_csv_batch
+from classroom_csv import classroom_file_signature, write_csv_batch
 
 # --- slot ユーティリティ（統一用） ------------------------------
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
@@ -782,7 +782,8 @@ def render_app_navigation(current):
 
 def render_attendance_missing_progress(column, missing_ids, names, *, enrollment_error):
     label = "進捗未登録 要確認" if enrollment_error else f"進捗未登録 {len(missing_ids)}件"
-    with column.popover(label, key="attendance_missing_progress", width="stretch", wrap=True):
+    # 見出しの詳細は開閉の状態を保存しない。旧版の popover API でも表示する。
+    with column.popover(label, use_container_width=True):
         if enrollment_error:
             st.warning("在籍日付エラーがあります。今日の入力状況も確認してください。")
         if missing_ids:
@@ -1916,9 +1917,7 @@ def is_progress_done_on_or_after(progress_df: pd.DataFrame, student_id: str, d: 
 
 
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
-def append_schedule_correction_log(items) -> None:
-    if not items:
-        return
+def build_schedule_correction_log(items) -> pd.DataFrame:
     if isinstance(items, dict):
         items = [items]
 
@@ -1940,14 +1939,9 @@ def append_schedule_correction_log(items) -> None:
     new_df = pd.DataFrame(rows, columns=SCHEDULE_CORRECTION_LOG_COLS)
 
     if SCHEDULE_CORRECTION_LOG_CSV.exists():
-        try:
-            old_df = pd.read_csv(
-                SCHEDULE_CORRECTION_LOG_CSV,
-                dtype=str,
-                encoding="utf-8-sig",
-            ).fillna("")
-        except Exception:
-            old_df = pd.DataFrame(columns=SCHEDULE_CORRECTION_LOG_COLS)
+        old_df = pd.read_csv(
+            SCHEDULE_CORRECTION_LOG_CSV, dtype=str, keep_default_na=False, encoding="utf-8-sig",
+        )
     else:
         old_df = pd.DataFrame(columns=SCHEDULE_CORRECTION_LOG_COLS)
 
@@ -1955,11 +1949,15 @@ def append_schedule_correction_log(items) -> None:
         if c not in old_df.columns:
             old_df[c] = ""
 
-    merged = pd.concat(
+    return pd.concat(
         [old_df[SCHEDULE_CORRECTION_LOG_COLS], new_df],
         ignore_index=True,
     )
-    write_csv_atomic(merged, SCHEDULE_CORRECTION_LOG_CSV)
+
+
+def append_schedule_correction_log(items) -> None:
+    if items:
+        write_csv_atomic(build_schedule_correction_log(items), SCHEDULE_CORRECTION_LOG_CSV)
 
 
 def build_today_task_status(att_done: bool, prog_done: bool) -> str:
@@ -3410,7 +3408,45 @@ def monthly_schedule_changed_dates(before: pd.DataFrame, after: pd.DataFrame) ->
     return {d for d in old.keys() | new.keys() if old.get(d, []) != new.get(d, [])}
 
 
-def save_monthly_schedule_with_confirmation(df: pd.DataFrame, confirmed_months=()) -> None:
+def append_monthly_calendar_plan(monthly_df, new_row, students_df, weekly_df, timeslots_df,
+                                 *, pending_confirmed_months=()):
+    """月予定に初めて追加する日は、それまで有効な固定予定も下書きに残す。"""
+    day = new_row["date"]
+    pieces = [monthly_df]
+    monthly_dates = pd.to_datetime(monthly_df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    if day[:7] not in pending_confirmed_months and not monthly_dates.eq(day).any():
+        # 例外予定は日別表示で後から重ねる。月予定へ二重に取り込まない。
+        baseline = build_daily_plan_for_date(
+            day, students_df, weekly_df, monthly_df, pd.DataFrame(), timeslots_df,
+            include_inactive=True, preserve_conflicts=True,
+            resolved_overrides_df=pd.DataFrame(),
+        )
+        if not baseline.empty:
+            rows = baseline.reindex(columns=MONTHLY_SCHEDULE_COLS).fillna("")
+            rows["reason"] = rows["session_type"].map(lambda kind: "自習" if kind == "自習" else "通常")
+            rows["source"] = "固定スケジュール"
+            pieces.append(rows)
+    pieces.append(pd.DataFrame([new_row], columns=MONTHLY_SCHEDULE_COLS))
+    return pd.concat(pieces, ignore_index=True)
+
+
+def read_calendar_overrides() -> pd.DataFrame:
+    """予定の保存に使う例外CSV。読み込めない既存ファイルを空として扱わない。"""
+    path = Path(SCHEDULE_OVERRIDES_CSV)
+    columns = ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]
+    if not path.exists():
+        return pd.DataFrame(columns=columns)
+    try:
+        rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    except UnicodeDecodeError:
+        rows = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="cp932")
+    if not set(columns).issubset(rows.columns):
+        raise ValueError("例外予定を読み込めません。")
+    return rows
+
+
+def save_monthly_schedule_with_confirmation(df: pd.DataFrame, confirmed_months=(), *,
+                                            corrections=(), expected_signatures=()) -> None:
     """月予定と確定状態を保存する。状態の保存に失敗した場合は月予定を元に戻す。"""
     state = load_monthly_schedule_confirmation()
     csv_path = Path(MONTHLY_SCHEDULE_CSV)
@@ -3429,6 +3465,21 @@ def save_monthly_schedule_with_confirmation(df: pd.DataFrame, confirmed_months=(
     state["confirmed_dates"] = sorted(
         set(state["confirmed_dates"]) | monthly_schedule_changed_dates(before, df)
     )
+
+    if corrections:
+        overrides = read_calendar_overrides()
+        for item in corrections:
+            overrides = remove_schedule_override_rows(
+                overrides, student_id=item["student_id"], d=item["date"], slot=item["slot"],
+            )
+        correction_items = [item for item in corrections if item.get("correction_operation") == "誤登録を訂正"]
+        writes = [(csv_path, df), (SCHEDULE_OVERRIDES_CSV, overrides)]
+        if correction_items:
+            writes.append((SCHEDULE_CORRECTION_LOG_CSV, build_schedule_correction_log(correction_items)))
+        save_classroom_csv_batch(
+            writes, json_writes=[(state_path, state)], expected_signatures=expected_signatures,
+        )
+        return
 
     tmp_path = None
     csv_saved = False
@@ -4455,9 +4506,9 @@ def write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
     clear_csv_cache()
 
 
-def save_classroom_csv_batch(writes) -> None:
+def save_classroom_csv_batch(writes, **options) -> None:
     """Save one classroom operation and invalidate the CSV cache after publication."""
-    write_csv_batch(writes)
+    write_csv_batch(writes, **options)
     clear_csv_cache()
 
 
@@ -5883,13 +5934,15 @@ def remove_schedule_override_rows(
     for c in cols:
         if c not in df.columns:
             df[c] = ""
-        df[c] = df[c].fillna("").astype(str).str.strip()
 
     d_obj = pd.to_datetime(d, errors="coerce")
     dstr = d_obj.strftime("%Y-%m-%d") if pd.notna(d_obj) else str(d).strip()
     sid = str(student_id).strip()
 
-    mask = (df["student_id"] == sid) & (df["date"] == dstr)
+    matches_student = df["student_id"].fillna("").astype(str).str.strip().eq(sid)
+    dates = df.loc[matches_student, "date"].map(parse_date_like)
+    mask = pd.Series(False, index=df.index)
+    mask.loc[matches_student] = pd.to_datetime(dates, errors="coerce").dt.strftime("%Y-%m-%d").eq(dstr)
 
     if slot is not None:
         slot_norm = normalize_slot(slot)
@@ -8772,9 +8825,7 @@ if page == "閲覧":
         _summary_message += f"　サブ課題の確認待ち（その他の日付）：{_summary_sub_other_pending}件"
 
     if attendance_header is not None:
-        with attendance_header[1].popover(
-            "今日の入力状況", key="attendance_input_summary", width="stretch", wrap=True,
-        ):
+        with attendance_header[1].popover("今日の入力状況", use_container_width=True):
             st.markdown(f"**最終確認｜今日の入力状況**\n\n{_summary_message}")
 
     # =========================================================
@@ -21226,7 +21277,7 @@ elif page == "管理（入力）":
     # ---------------------------
     if admin_section == "🗓️ 月スケジュール":
         st.subheader("🗓️ 月スケジュール")
-        st.caption("通常の追加・編集・生成反映は、最後に「月予定一覧を保存」で確定します。振替・取消・例外予定の編集は操作時に保存され、一覧の未保存変更を破棄しても戻りません。")
+        st.caption("「この日に追加」は授業1件をその場で保存します。従来の追加・編集・生成反映は「月予定一覧を保存」で確定します。振替・取消・例外予定の編集は操作時に保存されます。")
         st.caption("保存済みの月スケジュールをカレンダー中心に確認・変更し、必要な時は固定スケジュールから生成できます。")
 
         def _carry_monthly_highlight(previous_year, previous_month):
@@ -21282,15 +21333,14 @@ elif page == "管理（入力）":
         monthly_pending_override_cleanup_key = "monthly_schedule_pending_override_cleanup"
         monthly_pending_confirmation_key = "monthly_schedule_pending_confirmation_months"
 
-        def _monthly_schedule_file_signature():
+        def _calendar_file_signature(paths):
             try:
-                signatures = []
-                for p in [Path(MONTHLY_SCHEDULE_CSV), MONTHLY_SCHEDULE_CONFIRMATION_JSON]:
-                    stat = p.stat() if p.exists() else None
-                    signatures.append((int(stat.st_mtime_ns), int(stat.st_size)) if stat else None)
-                return tuple(signatures)
-            except Exception:
+                return tuple(classroom_file_signature(path) for path in paths)
+            except OSError:
                 return None
+
+        def _monthly_schedule_file_signature():
+            return _calendar_file_signature((MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON))
 
         def _normalize_monthly_edit_df(df):
             out = df.copy() if df is not None else pd.DataFrame()
@@ -21299,7 +21349,7 @@ elif page == "管理（入力）":
                     out[col] = ""
             return out[MONTHLY_SCHEDULE_COLS].fillna("").reset_index(drop=True)
 
-        if monthly_edit_key not in st.session_state:
+        if not st.session_state.get(monthly_dirty_key, False):
             st.session_state[monthly_edit_key] = _normalize_monthly_edit_df(
                 monthly_schedule
             )
@@ -21319,6 +21369,27 @@ elif page == "管理（入力）":
             st.warning("🟡 月スケジュール：一覧へ反映済み・未保存")
         else:
             st.success("🟢 月スケジュール：一覧の未保存変更はありません（入力中のフォームは含みません）。")
+
+        instant_plan_paths = (
+            MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON,
+            STUDENTS_CSV, STUDENT_SCHEDULE_CSV, TIMESLOTS_CSV, SCHEDULE_OVERRIDES_CSV,
+        )
+        instant_plan_signature = _calendar_file_signature(instant_plan_paths)
+        calendar_seat_signature = _calendar_file_signature((SEAT_ASSIGNMENTS_CSV,))
+
+        def _instant_calendar_save_ready(*, changes_seats=False):
+            if st.session_state.get(monthly_dirty_key, False):
+                st.warning("月予定一覧の未保存変更を保存または破棄してから、もう一度操作してください。")
+                return False
+            if (instant_plan_signature is None
+                    or _calendar_file_signature(instant_plan_paths) != instant_plan_signature
+                    or (changes_seats and (
+                        calendar_seat_signature is None
+                        or _calendar_file_signature((SEAT_ASSIGNMENTS_CSV,)) != calendar_seat_signature
+                    ))):
+                st.warning("予定が更新されたか、確認できません。カレンダーを開き直してください。")
+                return False
+            return True
 
         if st.session_state.get("direct_seat_view"):
             monthly_view_mode = "🪑 今日の座席"
@@ -21793,6 +21864,8 @@ elif page == "管理（入力）":
                             )
 
                         if override_update:
+                            if not _instant_calendar_save_ready(changes_seats=True):
+                                return
                             require_unique_schedule_slot(
                                 override_date, selected_sid, override_slot, students, student_schedule,
                                 monthly_schedule, schedule_overrides, timeslots,
@@ -21891,6 +21964,8 @@ elif page == "管理（入力）":
                         ),
                         use_container_width=True,
                     ):
+                        if not _instant_calendar_save_ready(changes_seats=True):
+                            return
                         ov2 = upsert_schedule_override_row(
                             schedule_overrides,
                             student_id=selected_sid,
@@ -21935,6 +22010,8 @@ elif page == "管理（入力）":
                             disabled=not confirm_override_delete,
                             use_container_width=True,
                         ):
+                            if not _instant_calendar_save_ready():
+                                return
                             _correction_row = (
                                 schedule_overrides.loc[selected_override_idx]
                                 if selected_override_idx in schedule_overrides.index
@@ -22164,6 +22241,15 @@ elif page == "管理（入力）":
                         effective_reason = "通常"
 
                     if is_manual_transfer:
+                        if not _instant_calendar_save_ready(changes_seats=True):
+                            return
+                        if len(schedule_slot_conflicts(
+                            selected_date_value, selected_sid, selected_slot, students, student_schedule,
+                            monthly_schedule, schedule_overrides, timeslots,
+                            resolved_overrides_df=_calendar_resolved_overrides,
+                        )) != 1:
+                            st.error("取消済み、または現在の予定を1件に特定できないため、振替できません。")
+                            return
                         # 元予定と同じ日時は振替にならないため止める。
                         if (
                             new_date_s == selected_date_s
@@ -22244,12 +22330,6 @@ elif page == "管理（入力）":
                                     note=transfer_note,
                                 )
 
-                                # 元予定取消＋振替先追加を、1回のCSV保存で確定する。
-                                write_csv_atomic(
-                                    ov2,
-                                    SCHEDULE_OVERRIDES_CSV,
-                                )
-
                                 # 元予定の座席は解除する。振替先の席は座席画面で再配置する。
                                 seat2 = remove_seat_assignment_for_plan(
                                     seat_assignments,
@@ -22257,10 +22337,17 @@ elif page == "管理（入力）":
                                     student_id=selected_sid,
                                     slot=selected_slot,
                                 )
-                                write_csv_atomic(
-                                    seat2,
-                                    SEAT_ASSIGNMENTS_CSV,
-                                )
+                                try:
+                                    save_classroom_csv_batch([
+                                        (SCHEDULE_OVERRIDES_CSV, ov2),
+                                        (SEAT_ASSIGNMENTS_CSV, seat2),
+                                    ], expected_signatures=[
+                                        *zip(instant_plan_paths, instant_plan_signature),
+                                        (SEAT_ASSIGNMENTS_CSV, calendar_seat_signature[0]),
+                                    ])
+                                except Exception as exc:
+                                    st.error(f"振替を保存できませんでした：{exc}")
+                                    return
 
                                 st.session_state.pop(
                                     f"monthly_sidebar_update_target_"
@@ -22327,6 +22414,8 @@ elif page == "管理（入力）":
                         key=f"monthly_dialog_cancel_{selected_idx}",
                         use_container_width=True,
                     ):
+                        if not _instant_calendar_save_ready(changes_seats=True):
+                            return
                         ov2 = upsert_schedule_override_row(
                             schedule_overrides,
                             student_id=selected_sid,
@@ -22335,20 +22424,23 @@ elif page == "管理（入力）":
                             action="キャンセル",
                             note="月予定ポップアップ：予定をキャンセル",
                         )
-                        write_csv_atomic(
-                            ov2,
-                            SCHEDULE_OVERRIDES_CSV,
-                        )
                         seat2 = remove_seat_assignment_for_plan(
                             seat_assignments,
                             d=selected_date_value,
                             student_id=selected_sid,
                             slot=selected_slot,
                         )
-                        write_csv_atomic(
-                            seat2,
-                            SEAT_ASSIGNMENTS_CSV,
-                        )
+                        try:
+                            save_classroom_csv_batch([
+                                (SCHEDULE_OVERRIDES_CSV, ov2),
+                                (SEAT_ASSIGNMENTS_CSV, seat2),
+                            ], expected_signatures=[
+                                *zip(instant_plan_paths, instant_plan_signature),
+                                (SEAT_ASSIGNMENTS_CSV, calendar_seat_signature[0]),
+                            ])
+                        except Exception as exc:
+                            st.error(f"キャンセルを保存できませんでした：{exc}")
+                            return
                         st.rerun()
 
                 with dialog_delete_col:
@@ -22417,6 +22509,69 @@ elif page == "管理（入力）":
             monthly_cal_col = st.container()
 
             if hasattr(st, "dialog"):
+                @st.dialog("この日に追加")
+                def _open_daily_calendar_add_dialog(target_day):
+                    if not month_start <= target_day <= month_end:
+                        st.error("表示中の月から追加する日を選んでください。")
+                        return
+                    if not _instant_calendar_save_ready():
+                        return
+                    st.markdown(f"**{target_day:%Y/%m/%d} の授業**")
+                    try:
+                        enrolled = student_enrollment_mask(students_enrollment_source, target_day)
+                    except ValueError as exc:
+                        st.error(f"在籍日付を確認してください。予定を追加できません：{exc}")
+                        return
+                    student_ids = students_enrollment_source.loc[enrolled, "student_id"].astype(str).str.strip().tolist()
+                    if not student_ids:
+                        st.info("この日に追加できる在籍生徒はいません。")
+                        return
+                    weekday = "月火水木金土日"[target_day.weekday()]
+                    day_slots = timeslots.loc[timeslots["weekday"].eq(weekday)] if "weekday" in timeslots else pd.DataFrame()
+                    day_slot_labels = build_slot_label_map(day_slots)
+                    slot_choices = [str(value) for value in sorted(day_slot_labels)] or monthly_slot_options
+                    day_key = target_day.isoformat()
+
+                    with st.form(f"monthly_single_add_{day_key}"):
+                        student_id = st.selectbox(
+                            "追加する生徒", student_ids, index=None,
+                            format_func=lambda sid: monthly_student_label_map.get(sid, sid),
+                        )
+                        slot = st.selectbox(
+                            "追加するコマ", slot_choices, index=None,
+                            format_func=lambda value: format_slot_label(value, day_slot_labels),
+                        )
+                        submit = st.form_submit_button("この1件を保存", type="primary", use_container_width=True)
+
+                    if not submit:
+                        return
+                    if student_id not in student_ids or slot not in slot_choices:
+                        st.warning("生徒とコマを選んでください。")
+                        return
+                    try:
+                        current_overrides = read_calendar_overrides()
+                        require_unique_schedule_slot(
+                            target_day, student_id, slot, students, student_schedule,
+                            monthly_schedule, current_overrides, timeslots,
+                        )
+                        addition = upsert_schedule_override_row(
+                            pd.DataFrame(), student_id=student_id, d=target_day, slot=slot,
+                            action="追加", session_type="授業", note="月カレンダー：この日に追加",
+                        )
+                        if not _instant_calendar_save_ready():
+                            return
+                        save_classroom_csv_batch(
+                            [(SCHEDULE_OVERRIDES_CSV, pd.concat(
+                                [current_overrides, addition], ignore_index=True,
+                            ).fillna(""))],
+                            expected_signatures=zip(instant_plan_paths, instant_plan_signature),
+                        )
+                    except Exception as exc:
+                        st.error(f"予定を保存できませんでした：{exc}")
+                        return
+                    st.session_state["monthly_single_saved_date"] = day_key
+                    st.rerun()
+
                 @st.dialog("新しい予定を追加")
                 def _open_monthly_add_dialog(student_id=None):
                     _monthly_add_default_date = (
@@ -22575,17 +22730,9 @@ elif page == "管理（入力）":
                                 ),
                             }
 
-                            save_df = pd.concat(
-                                [
-                                    monthly_schedule[
-                                        MONTHLY_SCHEDULE_COLS
-                                    ].fillna(""),
-                                    pd.DataFrame(
-                                        [new_row],
-                                        columns=MONTHLY_SCHEDULE_COLS,
-                                    ),
-                                ],
-                                ignore_index=True,
+                            save_df = append_monthly_calendar_plan(
+                                monthly_schedule, new_row, students, student_schedule, timeslots,
+                                pending_confirmed_months=st.session_state.get(monthly_pending_confirmation_key, []),
                             )
 
                             st.session_state[monthly_edit_key] = (
@@ -22596,6 +22743,9 @@ elif page == "管理（入力）":
                             ] = True
                             st.rerun()
             else:
+                def _open_daily_calendar_add_dialog(target_day):
+                    st.warning("このStreamlitではポップアップ機能を利用できません。")
+
                 def _open_monthly_add_dialog(student_id=None):
                     st.warning(
                         "このStreamlitではポップアップ機能を"
@@ -22603,6 +22753,8 @@ elif page == "管理（入力）":
                     )
 
             with monthly_cal_col:
+                if saved_day := st.session_state.pop("monthly_single_saved_date", None):
+                    st.success(f"{saved_day} の授業を1件保存しました。")
                 # =====================================================
                 # 🗓️ 月スケジュール カレンダー表示（試験版）
                 # =====================================================
@@ -23368,8 +23520,8 @@ elif page == "管理（入力）":
                 # iPad用コンパクト表示は、現在の統一レイアウトと差がなくなったため廃止。
                 # 端末に関係なく、同じカレンダー表示を使用する。
                 st.caption(
-                    "予定ボタンを押すと操作パネルに反映されます。"
-                    "変更・取消線・削除は操作パネルで行います。"
+                    "日付の下の「この日に追加」で授業を1件登録できます。"
+                    "登録済みの予定を押すと編集画面が開きます。"
                 )
 
                 # d242:
@@ -23571,6 +23723,12 @@ elif page == "管理（入力）":
                                     """,
                                     unsafe_allow_html=True,
                                 )
+                                if is_target_month and st.button(
+                                    "この日に追加",
+                                    key=f"monthly_open_add_for_day_{day_date.isoformat()}",
+                                    use_container_width=True,
+                                ):
+                                    _open_daily_calendar_add_dialog(day_date)
 
                         # 日付見出しとは別に、各コマを1つの横行として描画する。
                         # 各行の高さは最も内容の多い曜日に合わせて自然に広がる。
@@ -24065,7 +24223,7 @@ elif page == "管理（入力）":
                     monthly_base_signature_key
                 )
 
-                if current_signature != base_signature:
+                if current_signature is None or current_signature != base_signature:
                     st.error(
                         "編集中に月予定または確定状態が別の処理で更新されました。"
                         "安全のため保存していません。"
@@ -24076,47 +24234,25 @@ elif page == "管理（入力）":
                     edited_monthly = _normalize_monthly_edit_df(
                         st.session_state[monthly_edit_key]
                     )
+                    corrections = st.session_state.get(monthly_pending_override_cleanup_key, [])
                     try:
+                        correction_signatures = ()
+                        if corrections:
+                            paths = (MONTHLY_SCHEDULE_CSV, MONTHLY_SCHEDULE_CONFIRMATION_JSON,
+                                     SCHEDULE_OVERRIDES_CSV, SCHEDULE_CORRECTION_LOG_CSV)
+                            signatures = _calendar_file_signature(paths)
+                            if signatures is None or signatures[:2] != base_signature:
+                                raise OSError("編集中に予定が更新されたか、確認できません。")
+                            correction_signatures = tuple(zip(paths, signatures))
                         save_monthly_schedule_with_confirmation(
                             edited_monthly,
                             st.session_state.get(monthly_pending_confirmation_key, []),
+                            corrections=corrections,
+                            expected_signatures=correction_signatures,
                         )
                     except Exception as e:
                         st.error(f"月予定と確定状態を保存できませんでした: {e}")
                         st.stop()
-
-                    # 月予定の完全削除に関連する例外行も、この時点でまとめて整理する。
-                    pending_cleanup = list(
-                        st.session_state.get(
-                            monthly_pending_override_cleanup_key,
-                            [],
-                        )
-                    )
-                    if pending_cleanup:
-                        overrides_to_save = safe_read_csv(
-                            SCHEDULE_OVERRIDES_CSV,
-                            show_message=False,
-                        )
-                        for item in pending_cleanup:
-                            overrides_to_save = remove_schedule_override_rows(
-                                overrides_to_save,
-                                student_id=item.get("student_id", ""),
-                                d=item.get("date", ""),
-                                slot=item.get("slot", ""),
-                                action=None,
-                            )
-                        write_csv_atomic(
-                            overrides_to_save,
-                            SCHEDULE_OVERRIDES_CSV,
-                        )
-
-                        _correction_items = [
-                            item for item in pending_cleanup
-                            if str(item.get("correction_operation", "")).strip()
-                            == "誤登録を訂正"
-                        ]
-                        if _correction_items:
-                            append_schedule_correction_log(_correction_items)
 
                     for key in [
                         monthly_edit_key,

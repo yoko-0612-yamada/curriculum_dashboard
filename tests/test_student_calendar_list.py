@@ -116,8 +116,15 @@ class StudentCalendarListTests(unittest.TestCase):
         next(b for b in self.at.button if '変更を反映（通常は未保存' in b.label).click().run();self.ok()
         self.assertEqual(self.at.session_state['monthly_schedule_edit_df'].loc[1,'session_type'],'自習')
         self.assertEqual(path.read_bytes(),original)
-        next(b for b in self.at.button if b.label=='↩ 予定をキャンセル').click().run();self.ok()
-        overrides=pd.read_csv(self.f.data/'schedule_overrides.csv')
+        override_path = self.f.data / 'schedule_overrides.csv'
+        before = override_path.read_bytes()
+        cancel = next(b for b in self.at.button if b.label == '↩ 予定をキャンセル')
+        if not cancel.disabled:
+            cancel.click().run();self.ok()
+        self.assertEqual(override_path.read_bytes(), before)
+        self.at.button(key='discard_monthly_schedule_batch').click().run();self.ok()
+        next(b for b in self.at.button if b.label == '↩ 予定をキャンセル').click().run();self.ok()
+        overrides=pd.read_csv(override_path)
         self.assertTrue(overrides.action.eq('キャンセル').any())
         self.assertEqual(path.read_bytes(),original)
         self.assertEqual(self.at.session_state['monthly_calendar_highlight_student_state_2026_12'],'A')

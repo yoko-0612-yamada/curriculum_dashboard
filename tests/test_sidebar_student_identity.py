@@ -1,8 +1,10 @@
 """Use the selected student ID end to end when two students share a name."""
 from datetime import date
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
+from streamlit.delta_generator import DeltaGenerator
 from streamlit.testing.v1 import AppTest
 
 
@@ -81,9 +83,7 @@ class SidebarStudentIdentityTests(unittest.TestCase):
         self.assert_no_exception()
 
         missing, summary = self.attendance_header_details()
-        self.assertEqual(missing.key, "attendance_missing_progress")
         self.assertEqual(missing.proto.popover.label, "進捗未登録 1件")
-        self.assertEqual(summary.key, "attendance_input_summary")
         self.assertEqual(summary.proto.popover.label, "今日の入力状況")
         self.assertEqual([button.key for button in missing.button], ["jump_missing_2"])
         self.assertIn("出欠 1 / 進捗 1 / サブ 0 / タイピング 1", summary.markdown[0].value)
@@ -98,6 +98,20 @@ class SidebarStudentIdentityTests(unittest.TestCase):
                 self.app.button(key=f"app_nav_{screen}").click().run()
                 self.assert_no_exception()
                 self.assertFalse(self.app.main.get_by_key("app_navigation").get("popover"))
+
+    def test_header_popovers_work_with_the_older_streamlit_signature(self):
+        render_popover = DeltaGenerator.popover
+
+        def legacy_popover(column, label, *, use_container_width=False):
+            return render_popover(column, label, use_container_width=use_container_width)
+
+        with patch.object(DeltaGenerator, "popover", legacy_popover):
+            self.app.run()
+
+        self.assert_no_exception()
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 0件")
+        self.assertEqual(summary.proto.popover.label, "今日の入力状況")
 
     def test_header_popovers_handle_an_empty_schedule_and_enrollment_error(self):
         self.fixture.write("monthly_schedule.csv", [])

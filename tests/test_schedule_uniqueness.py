@@ -78,7 +78,7 @@ class ScheduleUniquenessTests(RegressionCase):
     def test_all_ui_guards_and_generation_block_present(self):
         tree=ast.parse(APP.read_text())
         calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='require_unique_schedule_slot']
-        self.assertEqual(len(calls),5) # add, monthly edit, override edit, inbox, date-specific exceptions
+        self.assertEqual(len(calls), 6)  # monthly add/edit, single-day add, override edit, inbox, exception add
 
 class CalendarUniquenessUiTests(unittest.TestCase):
     def fixture(self,duplicate=False,edit=False):

@@ -1,5 +1,6 @@
 """Exercise related classroom writes with synthetic records and injected failures."""
 import ast
+import json
 from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -130,6 +131,43 @@ class ClassroomBatchTests(RegressionCase):
         self.assertFalse(absent.exists())
         self.assertEqual(blocked.read_bytes(), b"old\n")
         self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+    def test_monthly_correction_rolls_back_records_and_history_on_confirmation_failure(self):
+        monthly = self.ns["MONTHLY_SCHEDULE_CSV"]
+        overrides = self.ns["SCHEDULE_OVERRIDES_CSV"]
+        history = self.ns["SCHEDULE_CORRECTION_LOG_CSV"]
+        confirmation = self.ns["MONTHLY_SCHEDULE_CONFIRMATION_JSON"]
+        day = "2026-10-05"
+        lesson = dict(date=day, slot="1", session_type="授業", reason="通常", note="")
+        monthly_rows = pd.DataFrame([dict(lesson, student_id=sid) for sid in ("002", "2")])
+        override_rows = pd.DataFrame([
+            dict(date=day, student_id=sid, slot="1", action="キャンセル",
+                 start="", end="", session_type="授業", note=f"{sid}の例外")
+            for sid in ("002", "2")
+        ])
+        earlier_history = pd.DataFrame([dict(lesson, student_id="002", operation="誤登録を訂正")])
+        for path, rows in [(monthly, monthly_rows), (overrides, override_rows), (history, earlier_history)]:
+            rows.to_csv(path, index=False)
+        confirmation.write_text(json.dumps(dict(version=1, confirmed_months=[], confirmed_dates=[])))
+        before = self.snapshots([monthly, overrides, history, confirmation])
+        error, fail = self.fail_after_publications(
+            confirmation, {path: before[path][0] for path in [monthly, overrides, history]},
+        )
+        correction = dict(lesson, student_id="2", correction_operation="誤登録を訂正")
+        corrected_rows = monthly_rows.iloc[:1]
+
+        with fail, self.assertRaises(PermissionError) as caught:
+            self.call("save_monthly_schedule_with_confirmation", corrected_rows, corrections=[correction])
+        self.assertIs(caught.exception, error)
+        self.assertEqual(self.snapshots(before), before)
+        self.clear.assert_not_called()
+        self.assertEqual(list(self.data.glob("*.tmp")), [])
+
+        self.call("save_monthly_schedule_with_confirmation", corrected_rows, corrections=[correction])
+        self.clear.assert_called_once_with()
+        for path, ids in [(monthly, ["002"]), (overrides, ["002"]), (history, ["002", "2"])]:
+            self.assertEqual(pd.read_csv(path, dtype=str)["student_id"].tolist(), ids)
+        self.assertEqual(json.loads(confirmation.read_text())["confirmed_dates"], [day])
 
     def test_validation_stops_duplicate_target_before_writing(self):
         target = self.data / "demo.csv"
