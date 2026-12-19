@@ -23155,12 +23155,12 @@ elif page == "管理（入力）":
 
                     # 当日例外の由来と理由から、追加／変更の表示用状態を付ける。
                     # 別コマへの追加と対象コマの変更は、予定生成側で区別される。
-                    _reason_s = _plan["reason"].fillna("").astype(str).str.strip()
-                    _source_s = _plan["source"].fillna("").astype(str).str.strip()
-                    _override_like = _source_s.str.contains("schedule_overrides|当日例外", regex=True, na=False)
+                    _reason_s = _plan["reason"]
+                    _override_like = _plan["source"].str.contains("schedule_overrides|当日例外", regex=True, na=False)
                     _plan.loc[_override_like & _reason_s.str.contains("振替追加|当日追加|追加", regex=True, na=False), "override_status"] = "追加"
                     _plan.loc[_override_like & _reason_s.str.contains("変更|時間変更", regex=True, na=False), "override_status"] = "変更"
-                    _plan.loc[_plan["override_status"] != "", "override_note"] = _plan.loc[_plan["override_status"] != "", "note"]
+                    _has_override_status = _plan["override_status"] != ""
+                    _plan.loc[_has_override_status, "override_note"] = _plan.loc[_has_override_status, "note"]
 
                     # 同じキーで月予定と例外予定の元行をそれぞれ照合する。
                     _edit_keys = [
