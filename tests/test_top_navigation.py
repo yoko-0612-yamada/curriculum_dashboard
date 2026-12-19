@@ -320,7 +320,7 @@ class TopNavigationTests(unittest.TestCase):
         self.assertTrue(self.at.session_state['monthly_schedule_edit_dirty'])
         self.nav('座席')
         self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
-        self.assertEqual(self.at.selectbox(key='seat_display_slot').label, '座席図に表示するコマ')
+        self.assertEqual(self.at.selectbox(key='seat_display_slot').label, '表示するコマ')
         self.at.number_input(key='monthly_schedule_month').set_value(11).run()
         self.check()
         self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
@@ -354,7 +354,7 @@ class TopNavigationTests(unittest.TestCase):
         self.at.radio(key=mode.key).set_value('🪑 今日の座席').run()
         self.check()
         self.assertEqual(self.at.radio(key=mode.key).value, '🪑 今日の座席')
-        self.assertEqual(self.at.selectbox(key='seat_display_slot').label, '座席図に表示するコマ')
+        self.assertEqual(self.at.selectbox(key='seat_display_slot').label, '表示するコマ')
 
         self.nav('座席')
         self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))

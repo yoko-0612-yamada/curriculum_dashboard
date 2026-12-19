@@ -134,6 +134,9 @@ class PreparationSeatUiTests(unittest.TestCase):
         self.assertEqual(len(tables), 1)
         return tables[0]
 
+    def seat_diagram_html(self, app):
+        return [item.value for item in app.markdown if 'class="classroom-seat-diagram"' in item.value]
+
     def test_preparation_prefers_saved_seat_then_saves_the_confirmed_basic_and_manual_choices(self):
         self.plans(("002", "1"), ("002", "2"), ("002", "3"), ("002", "4"), ("2", "1"))
         self.basic_seats(("002", "4"), ("2", "2"))
@@ -233,6 +236,7 @@ class PreparationSeatUiTests(unittest.TestCase):
 
         app = self.launch("座席")
         self.assertEqual(self.fixture.snapshot(*before), before)
+        self.assertFalse(app.toggle(key="show_seat_diagram").value)
         link = next(item for item in app.markdown if "今日の配置表へ" in item.value)
         self.assertIn("#today-seat-grid", link.value)
         heading = next(item for item in app if item.type in ("header", "subheader")
@@ -257,6 +261,7 @@ class PreparationSeatUiTests(unittest.TestCase):
             self.assert_app(app)
         app.button(key=f"save_seat_grid_{self.day}").click().run()
         self.assert_app(app)
+        self.assertFalse(app.toggle(key="show_seat_diagram").value)
         self.assertEqual([item.value for item in app.warning if "未配置" in item.value], [])
         self.assertEqual(sum("全員配置されています" in item.value for item in app.success), 1)
         saved = self.saved_seats()
@@ -293,6 +298,8 @@ class PreparationSeatUiTests(unittest.TestCase):
 
         app = self.launch("座席")
         self.assertFalse(app.toggle(key="seat_schedule_all_slots").value)
+        self.assertFalse(app.toggle(key="show_seat_diagram").value)
+        self.assertEqual(self.seat_diagram_html(app), [])
         app.selectbox(key="seat_display_slot").set_value("1").run()
         self.assert_app(app)
         current = self.seat_schedule(app)
@@ -325,13 +332,35 @@ class PreparationSeatUiTests(unittest.TestCase):
         app.selectbox(key="seat_display_slot").set_value("2").run()
         self.assert_app(app)
         self.assertEqual(set(self.seat_schedule(app).value["コマ"]), {"1", "2"})
+        self.assertEqual(self.seat_diagram_html(app), [])
+        app.toggle(key="show_seat_diagram").set_value(True).run()
+        self.assert_app(app)
+        diagram, = self.seat_diagram_html(app)
+        self.assertIn("復活（架空）", diagram)
+        self.assertIn("使用予定", diagram)
+        self.assertEqual(set(self.seat_schedule(app).value["コマ"]), {"1", "2"})
+
+        app.selectbox(key="seat_display_slot").set_value("1").run()
+        self.assert_app(app)
+        diagram, = self.seat_diagram_html(app)
+        self.assertIn(same_name, diagram)
+        self.assertNotIn("復活（架空）", diagram)
+
+        app.toggle(key="show_seat_diagram").set_value(False).run()
+        self.assert_app(app)
+        self.assertEqual(self.seat_diagram_html(app), [])
+        self.assertEqual(app.selectbox(key="seat_display_slot").value, "1")
         app.toggle(key="seat_schedule_all_slots").set_value(False).run()
+        self.assert_app(app)
+        self.assertEqual(set(self.seat_schedule(app).value["コマ"]), {"1"})
+        app.selectbox(key="seat_display_slot").set_value("2").run()
         self.assert_app(app)
         self.assertEqual(set(self.seat_schedule(app).value["コマ"]), {"2"})
         self.assertEqual(self.fixture.snapshot(*before), before)
 
         app.button(key=f"auto_assign_default_seats_{self.day}").click().run()
         self.assert_app(app)
+        self.assertEqual(self.seat_diagram_html(app), [])
         self.assertEqual(app.selectbox(key=f"seat_grid_{self.day}_1_1").value, "002")
         self.assertEqual(app.selectbox(key=f"seat_grid_{self.day}_2_4").value, "003")
         self.assertNotEqual(app.selectbox(key=f"seat_grid_{self.day}_2_5").value, "004")

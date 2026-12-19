@@ -7085,7 +7085,6 @@ def render_integrated_seat_view(monthly_schedule):
     """d364: 月スケジュール内で表示する今日の座席管理。"""
     st.subheader("🪑 座席表（今日の配置）")
     st.markdown("[今日の配置表へ](#today-seat-grid)")
-    st.markdown("### 今日の座席配置")
 
     today = dt.date.today().isoformat()
 
@@ -7177,7 +7176,7 @@ def render_integrated_seat_view(monthly_schedule):
 
 
     seat_slot_sel = st.selectbox(
-        "座席図に表示するコマ",
+        "表示するコマ",
         seat_display_slot_options,
         index=default_index,
         key="seat_display_slot",
@@ -7194,81 +7193,82 @@ def render_integrated_seat_view(monthly_schedule):
     # 表示・自動配置用だけ絞る。保存・明示削除は従来の全行を使う。
     default_seats = filter_student_ids(default_seats_all, _seat_page_active_ids)
 
-    today_seats = seat_assignments[
-        (seat_assignments["date"].astype(str).str.strip() == today)
-        & (seat_assignments["slot"].astype(str).str.strip() == str(seat_slot_sel).strip())
-        & (
-            seat_assignments["student_id"]
-            .astype(str)
-            .str.strip()
-            .isin(_seat_page_active_ids | {"__RESERVED__"})
-        )
-    ].copy()
-
-
-    seat_map = {}
-    for _, r in today_seats.iterrows():
-        seat_no = str(r.get("seat_no", "")).strip()
-        sid = str(r.get("student_id", "")).strip()
-        if seat_no and sid:
-            seat_map[seat_no] = sid
-
-
-    if not students.empty and "student_id" in students.columns and "display_name" in students.columns:
-        student_name_map = dict(
-            zip(
-                students["student_id"].astype(str).str.strip(),
-                students["display_name"].astype(str).str.strip()
+    if st.toggle("座席図を表示", key="show_seat_diagram"):
+        today_seats = seat_assignments[
+            (seat_assignments["date"].astype(str).str.strip() == today)
+            & (seat_assignments["slot"].astype(str).str.strip() == str(seat_slot_sel).strip())
+            & (
+                seat_assignments["student_id"]
+                .astype(str)
+                .str.strip()
+                .isin(_seat_page_active_ids | {"__RESERVED__"})
             )
-        )
-    else:
-        student_name_map = {}
+        ].copy()
 
 
-    def seat_display(seat_no: str) -> str:
-        sid = seat_map.get(str(seat_no), "")
-        if not sid:
-            return "空席"
-        return "使用予定" if sid == "__RESERVED__" else student_name_map.get(sid, sid)
+        seat_map = {}
+        for _, r in today_seats.iterrows():
+            seat_no = str(r.get("seat_no", "")).strip()
+            sid = str(r.get("student_id", "")).strip()
+            if seat_no and sid:
+                seat_map[seat_no] = sid
 
 
-    def seat_box(seat_no: str):
-        name = seat_display(seat_no)
-        return f'<div class="room-seat"><div class="room-seat-number">席{seat_no}</div><div class="room-seat-name">{name}</div></div>'
+        if not students.empty and "student_id" in students.columns and "display_name" in students.columns:
+            student_name_map = dict(
+                zip(
+                    students["student_id"].astype(str).str.strip(),
+                    students["display_name"].astype(str).str.strip()
+                )
+            )
+        else:
+            student_name_map = {}
 
-    # 座席図だけの配置。自習机は表示専用で、座席ID・操作には接続しない。
-    st.markdown(
-        f"""
-        <style>
-        .classroom-seat-diagram {{ display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:24px 32px; }}
-        .classroom-seat-diagram .room-study-desks,
-        .classroom-seat-diagram .room-seats-top {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; align-content:start; }}
-        .classroom-seat-diagram .room-seats-bottom {{ grid-column:2; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }}
-        .classroom-seat-diagram .room-seat {{ border:2px solid #333; border-radius:8px; padding:18px 8px; min-height:70px; text-align:center; font-weight:700; background:#ffffff; min-width:0; overflow-wrap:anywhere; }}
-        .classroom-seat-diagram .room-seat-number {{ font-size:1.1rem; }}
-        .classroom-seat-diagram .room-seat-name {{ font-size:1rem; margin-top:8px; }}
-        .classroom-seat-diagram .room-study-desk {{ border:2px solid #555; border-radius:8px; padding:18px 4px; min-height:70px; text-align:center; background:#f7f7f7; overflow-wrap:anywhere; }}
-        .classroom-seat-diagram .room-monitor {{ grid-column:1 / -1; justify-self:center; width:30%; border:2px solid #555; border-radius:8px; padding:10px 8px; min-height:38px; text-align:center; background:#f7f7f7; font-weight:700; }}
-        @media (max-width:1100px) {{
-            .classroom-seat-diagram {{ column-gap:16px; }}
+
+        def seat_display(seat_no: str) -> str:
+            sid = seat_map.get(str(seat_no), "")
+            if not sid:
+                return "空席"
+            return "使用予定" if sid == "__RESERVED__" else student_name_map.get(sid, sid)
+
+
+        def seat_box(seat_no: str):
+            name = seat_display(seat_no)
+            return f'<div class="room-seat"><div class="room-seat-number">席{seat_no}</div><div class="room-seat-name">{name}</div></div>'
+
+        # 座席図だけの配置。自習机は表示専用で、座席ID・操作には接続しない。
+        st.markdown(
+            f"""
+            <style>
+            .classroom-seat-diagram {{ display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:24px 32px; }}
             .classroom-seat-diagram .room-study-desks,
-            .classroom-seat-diagram .room-seats-top,
-            .classroom-seat-diagram .room-seats-bottom {{ gap:6px; }}
-        }}
-        </style>
-        <div class="classroom-seat-diagram">
-            <div class="room-study-desks" aria-label="自習机3席・表示専用">
-                <div class="room-study-desk">自習机</div>
-                <div class="room-study-desk">自習机</div>
-                <div class="room-study-desk">自習机</div>
+            .classroom-seat-diagram .room-seats-top {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; align-content:start; }}
+            .classroom-seat-diagram .room-seats-bottom {{ grid-column:2; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }}
+            .classroom-seat-diagram .room-seat {{ border:2px solid #333; border-radius:8px; padding:18px 8px; min-height:70px; text-align:center; font-weight:700; background:#ffffff; min-width:0; overflow-wrap:anywhere; }}
+            .classroom-seat-diagram .room-seat-number {{ font-size:1.1rem; }}
+            .classroom-seat-diagram .room-seat-name {{ font-size:1rem; margin-top:8px; }}
+            .classroom-seat-diagram .room-study-desk {{ border:2px solid #555; border-radius:8px; padding:18px 4px; min-height:70px; text-align:center; background:#f7f7f7; overflow-wrap:anywhere; }}
+            .classroom-seat-diagram .room-monitor {{ grid-column:1 / -1; justify-self:center; width:30%; border:2px solid #555; border-radius:8px; padding:10px 8px; min-height:38px; text-align:center; background:#f7f7f7; font-weight:700; }}
+            @media (max-width:1100px) {{
+                .classroom-seat-diagram {{ column-gap:16px; }}
+                .classroom-seat-diagram .room-study-desks,
+                .classroom-seat-diagram .room-seats-top,
+                .classroom-seat-diagram .room-seats-bottom {{ gap:6px; }}
+            }}
+            </style>
+            <div class="classroom-seat-diagram">
+                <div class="room-study-desks" aria-label="自習机3席・表示専用">
+                    <div class="room-study-desk">自習机</div>
+                    <div class="room-study-desk">自習机</div>
+                    <div class="room-study-desk">自習机</div>
+                </div>
+                <div class="room-seats-top">{seat_box("1")}{seat_box("2")}{seat_box("3")}</div>
+                <div class="room-seats-bottom">{seat_box("5")}{seat_box("4")}</div>
+                <div class="room-monitor">モニター</div>
             </div>
-            <div class="room-seats-top">{seat_box("1")}{seat_box("2")}{seat_box("3")}</div>
-            <div class="room-seats-bottom">{seat_box("5")}{seat_box("4")}</div>
-            <div class="room-monitor">モニター</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            """,
+            unsafe_allow_html=True,
+        )
 
     st.divider()
 
@@ -7552,7 +7552,7 @@ def render_integrated_seat_view(monthly_schedule):
     show_all_slots = st.toggle(
         "全コマを表示",
         key="seat_schedule_all_slots",
-        help="オフのときは、上の座席図で選んだコマの予定と座席を表示します。",
+        help="オフのときは、上で選んだコマの予定と座席を表示します。",
     )
     display_slot = normalize_slot(seat_slot_sel)
     schedule_display = []
