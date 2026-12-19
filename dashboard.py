@@ -8611,6 +8611,26 @@ if page == "閲覧":
     sidebar_view_mode = ""
     if is_attendance_input:
         st.caption("画面を切り替えると未保存の出欠入力はリセットされます。出欠を保存してから進捗を登録してください。")
+        from absence_makeup import AbsenceMakeup
+        from absence_makeup_ui import render_absence_makeup
+
+        _absence_makeup_today = dt.date.today()
+        render_absence_makeup(
+            _absence_makeup_today,
+            lambda: AbsenceMakeup(
+                data_dir=DATA_DIR,
+                today=_absence_makeup_today,
+                normalize_slot=normalize_slot,
+                normalize_action=normalize_action_value,
+                resolve_overrides=resolve_schedule_override_history,
+                build_plan=build_daily_plan_for_date,
+                active_plan=_active_plan_rows,
+                prepare_days=prepare_monthly_calendar_days,
+                validate_destination=validate_schedule_destination,
+                publish=save_classroom_csv_batch,
+            ),
+            blocked=bool(st.session_state.get(monthly_dirty_key, False)),
+        )
     else:
         view_options = daily_view_options if is_progress_input else check_view_options
         if st.session_state.get("view_mode_trial") not in view_options:

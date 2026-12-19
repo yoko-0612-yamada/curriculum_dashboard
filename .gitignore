@@ -15,3 +15,6 @@ tech_map_output.local.json*
 additional_certification_results.csv*
 .CERTIFICATION_MAP_*.tmp
 .certification_publish.lock
+
+# Private attendance makeup links and transient publication files
+absence_makeups.json*
