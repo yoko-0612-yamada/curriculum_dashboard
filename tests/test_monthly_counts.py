@@ -132,9 +132,11 @@ class MonthlyCountUiTests(unittest.TestCase):
     def observe_count_calls(self, f):
         # Instrument the fixture copy only. Hiding the dataframe would not prove the work was skipped.
         anchor = 'def monthly_count_data('
+        prepare_anchor = 'def _prepare_daily_plan_inputs('
         source = f.app.read_text(encoding='utf-8')
         self.assertEqual(source.count(anchor), 1)
-        f.app.write_text(source.replace(anchor, (
+        self.assertEqual(source.count(prepare_anchor), 1)
+        source = source.replace(anchor, (
             'st.session_state.setdefault("test_adjacent_count_calls", [])\n'
             'st.session_state["test_eligibility_calls"] = 0\n'
             '_original_effective_rows = calendar_effective_rows\n'
@@ -146,6 +148,14 @@ class MonthlyCountUiTests(unittest.TestCase):
             '    st.session_state["test_adjacent_count_calls"].append((int(year), int(month)))\n'
             '    return _original_monthly_count_plan(year, month, *args, **kwargs)\n\n\n'
             + anchor
+        ))
+        f.app.write_text(source.replace(prepare_anchor, (
+            'st.session_state["test_prepared_months"] = []\n'
+            '_original_prepare_calendar_days = prepare_monthly_calendar_days\n'
+            'def prepare_monthly_calendar_days(start, end, *args, **kwargs):\n'
+            '    st.session_state["test_prepared_months"].append((str(start)[:10], str(end)[:10]))\n'
+            '    return _original_prepare_calendar_days(start, end, *args, **kwargs)\n\n\n'
+            + prepare_anchor
         )), encoding='utf-8')
 
     def observe_batch_save(self, f):
@@ -413,8 +423,13 @@ class MonthlyCountUiTests(unittest.TestCase):
                       [warning.value for warning in at.warning])
         self.assertFalse(any('今月(10月)' in item.value.columns for item in at.dataframe))
         self.assertEqual(at.session_state['test_adjacent_count_calls'], [])
+        current_month = [('2026-10-01', '2026-10-31')]
+        self.assertEqual(at.session_state['test_prepared_months'], current_month)
         self.set_adjacent_comparison(at, True)
         self.assertEqual(at.session_state['test_adjacent_count_calls'], [(2026, 9), (2026, 11)])
+        self.assertEqual(at.session_state['test_prepared_months'], current_month + [
+            ('2026-09-01', '2026-09-30'), ('2026-11-01', '2026-11-30'),
+        ])
         cross=next(d.value for d in at.dataframe if '今月(10月)' in d.value.columns).set_index('生徒')
         for sid,count in [('JOIN',3),('LEAVE',3),('OFF',4),('ENDED',0),('ZERO',0)]:
             self.assertEqual(table.loc[sid,'予定授業回数'],count)
@@ -425,6 +440,7 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.set_adjacent_comparison(at, False)
         self.assertFalse(any('今月(10月)' in item.value.columns for item in at.dataframe))
         self.assertEqual(at.session_state['test_adjacent_count_calls'], [(2026, 9), (2026, 11)])
+        self.assertEqual(at.session_state['test_prepared_months'], current_month)
         self.set_adjacent_comparison(at, True)
         self.assertFalse(at.checkbox(key='monthly_cross_count_only_issue_2026_10').value)
         restored_cross = next(d.value for d in at.dataframe if '今月(10月)' in d.value.columns).set_index('生徒')

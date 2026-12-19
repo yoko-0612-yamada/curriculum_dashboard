@@ -2549,16 +2549,24 @@ def calendar_effective_rows(history_df, students_df):
 
 
 def monthly_count_plan(year, month, students_df, monthly_df, overrides_df, timeslots_df,
-                       *, resolved_overrides_df=None):
+                       *, resolved_overrides_df=None, confirmation=None):
     """回数確認専用。固定予定を展開せず、月予定と例外の表示履歴を組み立てる。"""
     resolved = (resolve_schedule_override_history(overrides_df)
                 if resolved_overrides_df is None else resolved_overrides_df)
     start = pd.Timestamp(year=int(year), month=int(month), day=1)
+    if confirmation is None:
+        confirmation = load_monthly_schedule_confirmation()
+    prepared_days = prepare_monthly_calendar_days(
+        start, start + pd.offsets.MonthEnd(0), monthly_df, resolved, confirmation,
+    )
+    prepared_inputs = _prepare_daily_plan_inputs(students_df, timeslots_df, include_inactive=True)
+    empty_weekly = pd.DataFrame()
     rows = []
-    for day in pd.date_range(start, start + pd.offsets.MonthEnd(0)):
+    for day, prepared_day in prepared_days.items():
         plan = build_daily_plan_for_date(
-            day.date(), students_df, pd.DataFrame(), monthly_df, overrides_df,
-            timeslots_df, include_inactive=True, resolved_overrides_df=resolved,
+            dt.date.fromisoformat(day), students_df, empty_weekly, monthly_df, overrides_df,
+            timeslots_df, include_inactive=True, prepared_calendar_day=prepared_day,
+            prepared_calendar_inputs=prepared_inputs,
         )
         if not plan.empty:
             rows.append(plan)
@@ -3997,7 +4005,7 @@ def build_daily_plan_for_date(
 
     resolved_overrides_df は同じ履歴から今回の画面再構築中に解決した結果。
     履歴を追加・変更した場合は渡さず再解決する。渡された結果は変更しない。
-    prepared_calendar_day はカレンダー内の同じ日付の描画・警告専用。
+    prepared_calendar_day は同じ日付の描画・警告・回数確認で使う読み取り専用の入力。
     prepared_calendar_inputs は同じ画面更新の生徒情報・コマ時刻を共有する読み取り専用の入力。
     """
     weekday_map_local = ["月", "火", "水", "木", "金", "土", "日"]
@@ -23233,6 +23241,7 @@ elif page == "管理（入力）":
                                 _year, _month, students_enrollment_source, monthly_schedule,
                                 schedule_overrides, timeslots,
                                 resolved_overrides_df=_calendar_resolved_overrides,
+                                confirmation=_count_confirmation,
                             )
                             _count_contexts[_key] = monthly_count_data(
                                 _year, _month, students_enrollment_source, _plan, monthly_schedule,
