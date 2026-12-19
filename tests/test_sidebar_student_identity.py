@@ -1,0 +1,70 @@
+"""Use the selected student ID end to end when two students share a name."""
+from datetime import date
+import unittest
+
+import pandas as pd
+from streamlit.testing.v1 import AppTest
+
+
+class SidebarStudentIdentityTests(unittest.TestCase):
+    def setUp(self):
+        from .test_progress_ui import ProgressUiTests
+
+        self.fixture = ProgressUiTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.today = str(date.today())
+        self.students = [
+            dict(student_id=sid, display_name="同名生徒（架空）", is_active="true")
+            for sid in ("002", "2")
+        ]
+        self.fixture.write("students.csv", self.students)
+        self.fixture.write("monthly_schedule.csv", [
+            dict(student_id=sid, date=self.today, slot="1", session_type="授業", reason="通常")
+            for sid in ("002", "2")
+        ])
+        self.fixture.write("timeslots.csv", [dict(slot="1", start_time="15:00", end_time="16:00")])
+        self.app = AppTest.from_file(str(self.fixture.app), default_timeout=60)
+        self.app.session_state["auth_ok"] = True
+        self.app.run()
+        self.assert_no_exception()
+
+    def assert_no_exception(self):
+        self.assertFalse(self.app.exception, [error.message for error in self.app.exception])
+
+    def test_attendance_jump_and_both_progress_saves_use_exact_id(self):
+        selector = self.app.sidebar.selectbox(key="sidebar_student")
+        self.assertIn("同名生徒（架空）（002）", selector.options)
+        self.assertIn("同名生徒（架空）（2）", selector.options)
+
+        self.app.checkbox(key=f"att_open_after_save_{self.today}").check().run()
+        self.app.button(key=f"att_save_{self.today}_2").click().run()
+        self.assert_no_exception()
+        self.assertEqual(self.app.sidebar.selectbox(key="sidebar_student").value, "同名生徒（架空）（2）")
+        self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "2")
+        attendance = pd.read_csv(self.fixture.data / "attendance_log.csv", dtype=str)
+        self.assertEqual(attendance["student_id"].tolist(), ["2"])
+
+        self.app.selectbox(key="curr_state_2_DEMO_C01_DEMO_T01").set_value("完了").run()
+        next(button for button in self.app.button if button.label == "💾 保存（カリキュラム課題）").click().run()
+        self.assert_no_exception()
+        curriculum = pd.read_csv(self.fixture.data / "curriculum_progress.csv", dtype=str)
+        self.assertEqual(curriculum.loc[curriculum["is_done"] == "true", "student_id"].tolist(), ["2"])
+        self.assertNotIn("002", curriculum["student_id"].tolist())
+
+        self.app.radio(key="view_mode_trial").set_value("検定課題").run()
+        self.app.sidebar.selectbox(key="sidebar_student").set_value("同名生徒（架空）（002）").run()
+        self.app.selectbox(key="kentei_state_002_4_DEMO_K01").set_value("完了").run()
+        next(button for button in self.app.button if button.label == "💾 保存（検定課題）").click().run()
+        self.assert_no_exception()
+        exam = pd.read_csv(self.fixture.data / "kentei_progress.csv", dtype=str)
+        self.assertEqual(exam.loc[exam["is_done"] == "true", "student_id"].tolist(), ["002"])
+        self.assertNotIn("2", exam["student_id"].tolist())
+
+    def test_when_selected_id_disappears_no_other_student_is_selected(self):
+        self.app.sidebar.selectbox(key="sidebar_student").set_value("同名生徒（架空）（2）").run()
+        self.fixture.write("students.csv", [self.students[0]])
+        self.app.run()
+        self.assert_no_exception()
+        self.assertEqual(self.app.sidebar.selectbox(key="sidebar_student").value, "（全員）")
+        self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "")

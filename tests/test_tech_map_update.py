@@ -415,7 +415,7 @@ class CourseCompletionMapUiTests(TestCase):
         original_replace = Path.replace
 
         def reject_log_replace(path, target):
-            if target == self.log:
+            if Path(target).resolve() == self.log.resolve():
                 raise OSError('合成保存失敗')
             return original_replace(path, target)
 

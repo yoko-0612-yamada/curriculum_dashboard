@@ -271,6 +271,7 @@ class TopNavigationTests(unittest.TestCase):
         self.assertIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
         self.assertTrue(any('座席未登録の予定が 1 件' in warning.value for warning in self.at.warning))
         self.assertEqual(len(self.missing_seat_tables()), 1)
+        self.assertNotIn(f'show_legacy_quick_cancel_{today}', {c.key for c in self.at.checkbox})
 
         self.at.checkbox(key=f'show_date_override_panel_{today}').check().run()
         self.at.date_input(key='ov_target_date').set_value(past).run()

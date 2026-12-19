@@ -125,7 +125,8 @@ class KenteiTaskInsertionTests(unittest.TestCase):
         staged_frames = []
 
         def reject_task_replace(source, target):
-            if Path(target) == self.tasks_path:
+            # AppTest resolves the script path, which can expand /var to /private/var on Mac.
+            if Path(target).resolve() == self.tasks_path.resolve():
                 staged_frames.append(pd.read_csv(source, dtype=str, keep_default_na=False))
                 raise PermissionError("合成データの置換失敗")
             return previous_replace(source, target)

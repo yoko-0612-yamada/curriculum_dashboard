@@ -65,6 +65,65 @@ class ProgressUiTests(unittest.TestCase):
                 saved=pd.read_csv(self.data/f'{kind}_progress.csv')
                 self.assertFalse(saved.is_done.astype(str).str.lower().eq('true').any())
 
+    def test_saving_progress_preserves_visible_task_memos_and_other_fields(self):
+        self.write("students.csv", [
+            dict(student_id="002", display_name="テスト生徒01（架空）", is_active="true"),
+            dict(student_id="2", display_name="別のテスト生徒（架空）", is_active="true"),
+        ])
+        tasks = ["01", "02", "03"]
+        self.write("curriculum_tasks.csv", [
+            dict(course_id="DEMO_C01", task_id=task, task_name=f"課題{task}",
+                 order=order, is_active="true", student_id="")
+            for order, task in enumerate(tasks, 1)
+        ])
+        self.write("kentei_tasks.csv", [
+            dict(grade="4", task_id=task, task_name=f"検定課題{task}", order=order, student_id="")
+            for order, task in enumerate(tasks, 1)
+        ])
+        modes = [
+            ("curriculum", {"course_id": "DEMO_C01"}, "curr_state_002_DEMO_C01"),
+            ("kentei", {"grade": "4"}, "kentei_state_002_4"),
+        ]
+        for kind, group, state_prefix in modes:
+            with self.subTest(kind=kind):
+                path = self.data / f"{kind}_progress.csv"
+                key = {"student_id": "002", **group}
+                existing = [
+                    dict(key, task_id="01", is_done="true", is_skip="false",
+                         done_date="2026/01/02", recorded_at="2026-01-02 15:00:00",
+                         note="  変更しないメモ  ", import_batch="0001"),
+                    dict(key, task_id="02", is_done="false", is_skip="true",
+                         done_date="", recorded_at="", note="NA", import_batch="0002"),
+                    dict(key, student_id="2", task_id="02", is_done="false",
+                         is_skip="false", done_date="", recorded_at="",
+                         note="別の生徒のメモ", import_batch="0003"),
+                ]
+                pd.DataFrame(existing).to_csv(path, index=False)
+                at, view = self.launch(kind)
+                self.assertEqual(at.selectbox(key=f"{state_prefix}_01").value, "完了")
+                self.save(at, view, f"{state_prefix}_02", "完了")
+
+                stored = pd.read_csv(path, dtype=str, keep_default_na=False).set_index(
+                    ["student_id", "task_id"]
+                )
+                self.assertEqual(stored.loc[("002", "01"), "note"], "  変更しないメモ  ")
+                self.assertEqual(stored.loc[("002", "01"), "done_date"], "2026/01/02")
+                self.assertEqual(stored.loc[("002", "01"), "recorded_at"], "2026-01-02 15:00:00")
+                self.assertEqual(stored.loc[("002", "01"), "import_batch"], "0001")
+                self.assertEqual(stored.loc[("002", "02"), "note"], "NA")
+                self.assertEqual(stored.loc[("002", "02"), "import_batch"], "0002")
+                self.assertEqual(stored.loc[("002", "02"), "is_done"], "true")
+                self.assertEqual(stored.loc[("002", "02"), "is_skip"], "false")
+                self.assertEqual(stored.loc[("2", "02"), "note"], "別の生徒のメモ")
+                self.assertEqual(stored.loc[("2", "02"), "is_done"], "false")
+                self.assertEqual(stored.loc[("002", "03"), "is_done"], "false")
+
+                # 同じ状態のまま再保存しても、完了日時や元のCSVを書き換えない。
+                before = (path.read_bytes(), path.stat().st_mtime_ns)
+                next(b for b in at.button if b.label == f"💾 保存（{view}）").click().run()
+                self.assertFalse(at.exception)
+                self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
     def test_invalid_or_missing_is_not_empty(self):
         for kind in ['curriculum','kentei']:
             path=self.data/f'{kind}_progress.csv'

@@ -332,6 +332,8 @@ import re
 import streamlit as st
 import textwrap
 
+from classroom_csv import write_csv_batch
+
 # --- slot ユーティリティ（統一用） ------------------------------
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
 def normalize_slot(v):
@@ -1164,13 +1166,12 @@ def load_attendance_log() -> pd.DataFrame:
     return df[["date", "student_id", "kind", "memo"]]
 
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
+def attendance_csv_rows(df: pd.DataFrame) -> pd.DataFrame:
+    return df.reindex(columns=["date", "student_id", "kind", "memo"], fill_value="")
+
+
 def save_attendance_log(df: pd.DataFrame) -> None:
-    # keep columns
-    for c in ["date", "student_id", "kind", "memo"]:
-        if c not in df.columns:
-            df[c] = ""
-    df = df[["date", "student_id", "kind", "memo"]].copy()
-    write_csv_atomic(df, ATTENDANCE_LOG_CSV)
+    write_csv_atomic(attendance_csv_rows(df), ATTENDANCE_LOG_CSV)
 
 # =========================================================
 # 🔒 出席済み予定の軽いロック（d206）
@@ -4272,6 +4273,35 @@ def saved_schedule_count_after(student_id, leave_date, monthly_df, overrides_df)
     return len(positions)
 
 
+def student_choice_labels(students_df):
+    """Give different student IDs distinct labels, keeping unique names simple."""
+    names_by_id = {}
+    name_counts = {}
+    for raw_id, raw_name in students_df[["student_id", "display_name"]].fillna("").itertuples(index=False, name=None):
+        student_id = str(raw_id).strip()
+        name = str(raw_name).strip()
+        if not student_id or not name or student_id in names_by_id:
+            continue
+        names_by_id[student_id] = name
+        name_counts[name] = name_counts.get(name, 0) + 1
+
+    reserved_labels = set(name_counts) | {"（全員）"}
+    labels_by_id = {}
+    for student_id, name in names_by_id.items():
+        if name_counts[name] == 1 and name != "（全員）":
+            labels_by_id[student_id] = name
+            continue
+        base = f"{name}（{student_id}）"
+        label = base
+        suffix = 2
+        while label in reserved_labels:
+            label = f"{base}・{suffix}"
+            suffix += 1
+        reserved_labels.add(label)
+        labels_by_id[student_id] = label
+    return names_by_id, labels_by_id
+
+
 def student_status_display(students_df, target_date):
     """表示専用。在籍フラグや日付を更新せず、矛盾・不正値も見える形にする。"""
     rows = []
@@ -4394,6 +4424,40 @@ def write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
         raise
     clear_csv_cache()
 
+
+def save_classroom_csv_batch(writes) -> None:
+    """Save one classroom operation and invalidate the CSV cache after publication."""
+    write_csv_batch(writes)
+    clear_csv_cache()
+
+
+def save_task_progress_updates(
+    path: Path, key_columns: tuple[str, ...], updates: list[dict[str, str]]
+) -> None:
+    """変更した課題の進捗項目だけを更新し、保存済みの他の値を保持する。"""
+    # 表示用のデータは完了日などを正規化しているため、保存元は元のCSVを使う。
+    try:
+        saved = pd.read_csv(path, dtype=str, keep_default_na=False)
+    except UnicodeDecodeError:
+        saved = pd.read_csv(path, encoding="cp932", dtype=str, keep_default_na=False)
+    required_columns = (*key_columns, "is_done", "is_skip", "done_date", "note")
+    if not set(required_columns).issubset(saved.columns):
+        raise ValueError("課題進捗の保存に必要な列がありません。")
+    saved_keys = saved.loc[:, list(key_columns)].apply(lambda col: col.str.strip())
+    new_rows = []
+    for update in updates:
+        matched = pd.Series(True, index=saved.index)
+        for column in key_columns:
+            matched &= saved_keys[column].eq(update[column])
+        if matched.any():
+            for column, value in update.items():
+                if column not in key_columns:
+                    saved.loc[matched, column] = value
+        else:
+            new_rows.append(update)
+    if new_rows:
+        saved = pd.concat([saved, pd.DataFrame(new_rows)], ignore_index=True)
+    write_csv_atomic(saved, path)
 
 
 # =========================================================
@@ -6091,16 +6155,17 @@ def load_transfer_inbox() -> pd.DataFrame:
     return df[TRANSFER_INBOX_COLS].copy()
 
 
-def save_transfer_inbox(df: pd.DataFrame) -> None:
+def transfer_inbox_csv_rows(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy() if df is not None else pd.DataFrame()
     for c in TRANSFER_INBOX_COLS:
         if c not in out.columns:
             out[c] = ""
         out[c] = out[c].fillna("").astype(str).str.strip()
-    write_csv_atomic(
-        out[TRANSFER_INBOX_COLS],
-        TRANSFER_INBOX_CSV,
-    )
+    return out[TRANSFER_INBOX_COLS]
+
+
+def save_transfer_inbox(df: pd.DataFrame) -> None:
+    write_csv_atomic(transfer_inbox_csv_rows(df), TRANSFER_INBOX_CSV)
 
 
 def next_transfer_request_id(df: pd.DataFrame) -> str:
@@ -8236,81 +8301,60 @@ if page == "閲覧":
     _sidebar_status = student_status_display(students_enrollment_source, dt.date.today())
     _sidebar_enrolled = _sidebar_status["__enrolled_today"].astype(bool)
     students_for_filter = students.copy() if include_inactive else students.loc[_sidebar_enrolled].copy()
-    student_rows = students_for_filter.copy()
-    student_rows["display_name"] = student_rows["display_name"].fillna("").astype(str).str.strip()
-    _sidebar_status_by_name = dict(zip(
-        students["display_name"].fillna("").astype(str).str.strip(),
+    student_names_by_id, student_labels_by_id = student_choice_labels(students)
+    _sidebar_status_by_id = dict(zip(
+        students["student_id"].fillna("").astype(str).str.strip(),
         _sidebar_status["状態"],
     ))
-    active_base_student_names = sorted(
-        n for n in student_rows.loc[_sidebar_enrolled.reindex(student_rows.index), "display_name"].tolist() if n
-    )
-    inactive_base_student_names = sorted(
-        n for n in student_rows.loc[~_sidebar_enrolled.reindex(student_rows.index), "display_name"].tolist() if n
-    )
-
-    # 重複除去
-    active_base_student_names = list(dict.fromkeys(active_base_student_names))
-    inactive_base_student_names = list(dict.fromkeys(inactive_base_student_names))
-
-
-    priority_student_names = st.session_state.get("sidebar_student_priority_order", [])
-
-
-    student_names = []
-    used_names = set()
-
-
-    # まず優先順（在籍中のみ）
-    for name in priority_student_names:
-        n = str(name).strip()
-        if n and n in active_base_student_names and n not in used_names:
-            student_names.append(n)
-            used_names.add(n)
-
-
-    # 次に在籍中の残り
-    for name in active_base_student_names:
-        if name not in used_names:
-            student_names.append(name)
-            used_names.add(name)
-
-
-    # 履歴閲覧時は退会・入会前・要確認の生徒も選択できる。
+    _sidebar_active_ids = set(students.loc[_sidebar_enrolled, "student_id"].fillna("").astype(str).str.strip())
+    _sidebar_sorted_ids = sorted(student_names_by_id, key=lambda sid: (student_names_by_id[sid], sid))
+    _sidebar_priority_ids = [
+        sid for sid in st.session_state.get("sidebar_student_priority_ids", [])
+        if sid in _sidebar_active_ids and sid in student_labels_by_id
+    ]
+    _sidebar_priority_ids.extend(sid for sid in _sidebar_sorted_ids if sid in _sidebar_active_ids)
     if include_inactive:
-        for name in inactive_base_student_names:
-            if name not in used_names:
-                student_names.append(name)
-                used_names.add(name)
+        _sidebar_priority_ids.extend(sid for sid in _sidebar_sorted_ids if sid not in _sidebar_active_ids)
+    _sidebar_choices_by_id = {sid: student_labels_by_id[sid] for sid in dict.fromkeys(_sidebar_priority_ids)}
+    _sidebar_ids_by_choice = {label: sid for sid, label in _sidebar_choices_by_id.items()}
+    _sidebar_student_options = ["（全員）", *_sidebar_ids_by_choice]
 
-
-
-
-    if "pending_sidebar_student" in st.session_state:
-        st.session_state["sidebar_student"] = st.session_state.pop("pending_sidebar_student")
-
-    _sidebar_student_options = ["（全員）"] + student_names
-    # d369: 退会済み表示をOFFに戻した時、前回選択していた退会済み生徒を残さない。
     _saved_sidebar_student = str(st.session_state.get("sidebar_student", "（全員）")).strip()
-    # 旧表示ラベルで保持された選択も、元の生徒名へ戻して引き継ぐ。
-    if _saved_sidebar_student not in _sidebar_student_options and _saved_sidebar_student.endswith("（退会）"):
+    if "pending_sidebar_student_id" in st.session_state:
+        _pending_sidebar_id = st.session_state.pop("pending_sidebar_student_id")
+        _saved_sidebar_student = _sidebar_choices_by_id.get(_pending_sidebar_id, "（全員）")
+    elif (
+        _saved_sidebar_student == st.session_state.get("_sidebar_last_choice")
+        and st.session_state.get("_sidebar_selected_student_id")
+    ):
+        # Preserve identity across name changes or changes in the available students.
+        _saved_sidebar_student = _sidebar_choices_by_id.get(
+            st.session_state["_sidebar_selected_student_id"], "（全員）"
+        )
+    elif _saved_sidebar_student not in _sidebar_ids_by_choice and _saved_sidebar_student.endswith("（退会）"):
+        # Older sessions may contain the formatted retirement label.
         _saved_sidebar_student = _saved_sidebar_student[:-4]
-        st.session_state["sidebar_student"] = _saved_sidebar_student
+
     if _saved_sidebar_student not in _sidebar_student_options:
-        st.session_state["sidebar_student"] = "（全員）"
+        _saved_sidebar_student = "（全員）"
+    if _saved_sidebar_student != st.session_state.get("sidebar_student"):
+        st.session_state["sidebar_student"] = _saved_sidebar_student
 
-    def _sidebar_student_label(name):
-        state = _sidebar_status_by_name.get(name, "")
-        return f"{name}（{state}）" if state and state != "在籍" else name
+    def _sidebar_student_label(choice):
+        sid = _sidebar_ids_by_choice.get(choice)
+        state = _sidebar_status_by_id.get(sid, "")
+        return f"{choice}（{state}）" if state and state != "在籍" else choice
 
-    selected_student = st.sidebar.selectbox(
+    _sidebar_choice = st.sidebar.selectbox(
         "👤 生徒",
         _sidebar_student_options,
         format_func=_sidebar_student_label,
         key="sidebar_student",
     )
-    
-    selected_student_raw = selected_student
+    selected_student_id = _sidebar_ids_by_choice.get(_sidebar_choice, "")
+    selected_student = student_names_by_id.get(selected_student_id, "（全員）")
+    st.session_state["_sidebar_last_choice"] = _sidebar_choice
+    st.session_state["_sidebar_selected_student_id"] = selected_student_id
 
     include_inactive = st.sidebar.checkbox(
         "生徒候補に退会済みも含める",
@@ -8332,7 +8376,7 @@ if page == "閲覧":
             key="today_only",
             help="今日の有効な予定（取消済みを除く）がある生徒に絞ります。",
         )
-        is_single_student = selected_student != "（全員）"
+        is_single_student = bool(selected_student_id)
         grades = students_for_filter.get("grade", pd.Series(dtype=str)).fillna("").astype(str).str.strip()
         with st.sidebar.expander("詳細な絞り込み"):
             if is_single_student:
@@ -9355,9 +9399,11 @@ if page == "閲覧":
                             d=d_obj.date(),
                             note="未完了タスクから欠席で登録（予定取消）",
                         )
-                        save_attendance_log(att_df2)
-                        write_csv_atomic(ov2, SCHEDULE_OVERRIDES_CSV)
-                        write_csv_atomic(seat2, SEAT_ASSIGNMENTS_CSV)
+                        save_classroom_csv_batch([
+                            (ATTENDANCE_LOG_CSV, attendance_csv_rows(att_df2)),
+                            (SCHEDULE_OVERRIDES_CSV, ov2),
+                            (SEAT_ASSIGNMENTS_CSV, seat2),
+                        ])
                         st.success(f"{name} を欠席で登録し、予定と座席にも反映しました。")
                         st.rerun()
                     else:
@@ -9385,16 +9431,12 @@ if page == "閲覧":
                             action="キャンセル",
                             note="未完了タスクからキャンセル登録",
                         )
-                        write_csv_atomic(ov2, SCHEDULE_OVERRIDES_CSV)
-
                         seat_assignments2 = remove_seat_assignment_for_plan(
                             seat_assignments,
                             d=cancel_date,
                             student_id=sid,
                             slot=slot,
                         )
-                        write_csv_atomic(seat_assignments2, SEAT_ASSIGNMENTS_CSV)
-
                         att_df = upsert_attendance(
                             att_df,
                             student_id=sid,
@@ -9402,7 +9444,11 @@ if page == "閲覧":
                             kind="cancel",
                             memo="未完了タスクからキャンセル登録"
                         )
-                        save_attendance_log(att_df)
+                        save_classroom_csv_batch([
+                            (SCHEDULE_OVERRIDES_CSV, ov2),
+                            (SEAT_ASSIGNMENTS_CSV, seat_assignments2),
+                            (ATTENDANCE_LOG_CSV, attendance_csv_rows(att_df)),
+                        ])
                         st.success(f"{name} をキャンセル登録しました。予定例外にも反映しました。")
                         st.rerun()
                     else:
@@ -9435,9 +9481,7 @@ if page == "閲覧":
                     "この生徒",
                     key=f"{key_prefix}_focus_{d_str}_{sid}_{slot}_{i}"
                 ):
-                    target_name = name if name else sid
-                    # サイドバー側は pending_sidebar_student を見ているため、このキーに合わせる。
-                    st.session_state["pending_sidebar_student"] = target_name
+                    st.session_state["pending_sidebar_student_id"] = sid
                     st.session_state["pending_input_mode"] = "進捗登録"
                     # d251:
                     # 「この生徒」から開く時も、検定練習中/未合格の検定予定があれば検定課題へ寄せる。
@@ -9464,70 +9508,68 @@ if page == "閲覧":
 
 
     # 出席カードに混在していた今日の「進捗なし」操作は、選択生徒の進捗画面へ。
-    if is_progress_input and selected_student != "（全員）":
-        _skip_student = students[students["display_name"] == selected_student_raw].head(1)
-        if not _skip_student.empty:
-            _skip_sid = str(_skip_student.iloc[0]["student_id"]).strip()
-            _skip_attended = is_attendance_done_today(att_df_check, _skip_sid, today)
-            _skip_already_done = is_progress_skip_ok_today(prog_skip_df, _skip_sid, today)
-            _skip_curr_done = is_progress_done_today(_summary_curr_done, _skip_sid, today)
-            _skip_kentei_done = is_progress_done_today(_summary_kentei_done, _skip_sid, today)
-            if not _skip_attended:
-                st.info("今日は出席登録されていません。")
-            if _skip_curr_done or _skip_kentei_done:
-                st.success("✅ 今日の進捗は登録済みです")
-            if _skip_already_done:
-                st.success("✅ 進捗なしで完了済み")
-                if st.button("取り消す", key=f"today_no_progress_cancel_{today}_{_skip_sid}"):
-                    try:
-                        # このCSVは状態表。同一生徒・日付だけ除き、他の記録は保持する。
-                        _skip_latest = load_progress_skip_ok().copy()
-                        _skip_mask = (
-                            _skip_latest["student_id"].astype(str).str.strip().eq(_skip_sid)
-                            & _skip_latest["date"].astype(str).str.strip().eq(str(today))
-                        )
-                        save_progress_skip_ok(_skip_latest.loc[~_skip_mask].copy())
-                    except Exception as exc:
-                        st.error(f"進捗なしの取消を保存できませんでした：{exc}")
+    if is_progress_input and selected_student_id:
+        _skip_sid = selected_student_id
+        _skip_attended = is_attendance_done_today(att_df_check, _skip_sid, today)
+        _skip_already_done = is_progress_skip_ok_today(prog_skip_df, _skip_sid, today)
+        _skip_curr_done = is_progress_done_today(_summary_curr_done, _skip_sid, today)
+        _skip_kentei_done = is_progress_done_today(_summary_kentei_done, _skip_sid, today)
+        if not _skip_attended:
+            st.info("今日は出席登録されていません。")
+        if _skip_curr_done or _skip_kentei_done:
+            st.success("✅ 今日の進捗は登録済みです")
+        if _skip_already_done:
+            st.success("✅ 進捗なしで完了済み")
+            if st.button("取り消す", key=f"today_no_progress_cancel_{today}_{_skip_sid}"):
+                try:
+                    # このCSVは状態表。同一生徒・日付だけ除き、他の記録は保持する。
+                    _skip_latest = load_progress_skip_ok().copy()
+                    _skip_mask = (
+                        _skip_latest["student_id"].astype(str).str.strip().eq(_skip_sid)
+                        & _skip_latest["date"].astype(str).str.strip().eq(str(today))
+                    )
+                    save_progress_skip_ok(_skip_latest.loc[~_skip_mask].copy())
+                except Exception as exc:
+                    st.error(f"進捗なしの取消を保存できませんでした：{exc}")
+                else:
+                    st.rerun()
+        elif _skip_attended and not (_skip_curr_done or _skip_kentei_done):
+            if not (curr_prog_available and kentei_prog_available):
+                st.error("進捗記録を読み込めないため、進捗なしを登録できません。")
+            elif st.button(
+                "進捗なしで完了",
+                key=f"today_no_progress_{today}_{_skip_sid}",
+                help="選択中の生徒について、今日の進捗入力が不要であることを保存します。",
+            ):
+                try:
+                    # 表示後の更新も確認し、読込失敗時は保存へ進まない。
+                    _skip_latest = load_progress_skip_ok().copy()
+                    _skip_att_latest = load_attendance_log()
+                    _skip_progress_exists = False
+                    for _skip_path in (CURRICULUM_PROGRESS_CSV, KENTEI_PROGRESS_CSV):
+                        _skip_progress = pd.read_csv(_skip_path, dtype=str).fillna("")
+                        if not {"student_id", "is_done", "done_date"}.issubset(_skip_progress.columns):
+                            raise ValueError("進捗記録の必須列がありません")
+                        _skip_progress["done_date"] = pd.to_datetime(
+                            _skip_progress["done_date"], errors="coerce"
+                        ).dt.strftime("%Y-%m-%d").fillna("")
+                        _skip_completed = _skip_progress[
+                            _skip_progress.apply(is_progress_task_completed, axis=1)
+                        ]
+                        _skip_progress_exists |= is_progress_done_today(_skip_completed, _skip_sid, today)
+                    if not is_attendance_done_today(_skip_att_latest, _skip_sid, today):
+                        st.info("今日は出席登録されていません。")
+                    elif _skip_progress_exists:
+                        st.info("今日の進捗は登録済みです。進捗なしは追加していません。")
                     else:
+                        _skip_latest = upsert_progress_skip_ok(
+                            _skip_latest, student_id=_skip_sid, d=today,
+                            note="進捗登録画面から進捗なしで完了",
+                        )
+                        save_progress_skip_ok(_skip_latest)
                         st.rerun()
-            elif _skip_attended and not (_skip_curr_done or _skip_kentei_done):
-                if not (curr_prog_available and kentei_prog_available):
-                    st.error("進捗記録を読み込めないため、進捗なしを登録できません。")
-                elif st.button(
-                    "進捗なしで完了",
-                    key=f"today_no_progress_{today}_{_skip_sid}",
-                    help="選択中の生徒について、今日の進捗入力が不要であることを保存します。",
-                ):
-                    try:
-                        # 表示後の更新も確認し、読込失敗時は保存へ進まない。
-                        _skip_latest = load_progress_skip_ok().copy()
-                        _skip_att_latest = load_attendance_log()
-                        _skip_progress_exists = False
-                        for _skip_path in (CURRICULUM_PROGRESS_CSV, KENTEI_PROGRESS_CSV):
-                            _skip_progress = pd.read_csv(_skip_path, dtype=str).fillna("")
-                            if not {"student_id", "is_done", "done_date"}.issubset(_skip_progress.columns):
-                                raise ValueError("進捗記録の必須列がありません")
-                            _skip_progress["done_date"] = pd.to_datetime(
-                                _skip_progress["done_date"], errors="coerce"
-                            ).dt.strftime("%Y-%m-%d").fillna("")
-                            _skip_completed = _skip_progress[
-                                _skip_progress.apply(is_progress_task_completed, axis=1)
-                            ]
-                            _skip_progress_exists |= is_progress_done_today(_skip_completed, _skip_sid, today)
-                        if not is_attendance_done_today(_skip_att_latest, _skip_sid, today):
-                            st.info("今日は出席登録されていません。")
-                        elif _skip_progress_exists:
-                            st.info("今日の進捗は登録済みです。進捗なしは追加していません。")
-                        else:
-                            _skip_latest = upsert_progress_skip_ok(
-                                _skip_latest, student_id=_skip_sid, d=today,
-                                note="進捗登録画面から進捗なしで完了",
-                            )
-                            save_progress_skip_ok(_skip_latest)
-                            st.rerun()
-                    except Exception as exc:
-                        st.error(f"進捗なしを保存できませんでした：{exc}")
+                except Exception as exc:
+                    st.error(f"進捗なしを保存できませんでした：{exc}")
 
     overdue_df = pd.DataFrame(overdue_rows)
     if is_attendance_input:
@@ -9690,36 +9732,37 @@ if page == "閲覧":
     # 今日の予定が1人だけで、その予定を誤って取消した場合でも、
     # today_view が空になる前提に依存せず、ここから取消を解除できる。
     # =====================================================
-    _today_cancel_rows = schedule_overrides.copy()
-    for _c in ["student_id", "date", "slot", "action", "note"]:
-        if _c not in _today_cancel_rows.columns:
-            _today_cancel_rows[_c] = ""
-        _today_cancel_rows[_c] = (
-            _today_cancel_rows[_c]
-            .fillna("")
-            .astype(str)
-            .str.strip()
-        )
+    if is_attendance_input:
+        _today_cancel_rows = schedule_overrides.copy()
+        for _c in ["student_id", "date", "slot", "action", "note"]:
+            if _c not in _today_cancel_rows.columns:
+                _today_cancel_rows[_c] = ""
+            _today_cancel_rows[_c] = (
+                _today_cancel_rows[_c]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+            )
 
-    if not _today_cancel_rows.empty:
-        _today_cancel_rows["_action_norm"] = (
-            _today_cancel_rows["action"]
-            .map(normalize_action_value)
-        )
-        _today_cancel_rows["_slot_norm"] = (
-            _today_cancel_rows["slot"]
-            .map(normalize_slot)
-        )
-        _today_cancel_rows = _today_cancel_rows[
-            (
-                _today_cancel_rows["date"]
-                == today.strftime("%Y-%m-%d")
+        if not _today_cancel_rows.empty:
+            _today_cancel_rows["_action_norm"] = (
+                _today_cancel_rows["action"]
+                .map(normalize_action_value)
             )
-            & (
-                _today_cancel_rows["_action_norm"]
-                == "キャンセル"
+            _today_cancel_rows["_slot_norm"] = (
+                _today_cancel_rows["slot"]
+                .map(normalize_slot)
             )
-        ].copy()
+            _today_cancel_rows = _today_cancel_rows[
+                (
+                    _today_cancel_rows["date"]
+                    == today.strftime("%Y-%m-%d")
+                )
+                & (
+                    _today_cancel_rows["_action_norm"]
+                    == "キャンセル"
+                )
+            ].copy()
 
     if is_attendance_input and not _today_cancel_rows.empty:
         _restore_name_map = {}
@@ -9812,14 +9855,13 @@ if page == "閲覧":
                             d=today,
                             slot=_restore_slot,
                         )
-                        write_csv_atomic(
-                            _restored_overrides,
-                            SCHEDULE_OVERRIDES_CSV,
-                        )
                         if _cleared_absence:
-                            save_attendance_log(
-                                _restored_attendance
-                            )
+                            save_classroom_csv_batch([
+                                (SCHEDULE_OVERRIDES_CSV, _restored_overrides),
+                                (ATTENDANCE_LOG_CSV, attendance_csv_rows(_restored_attendance)),
+                            ])
+                        else:
+                            write_csv_atomic(_restored_overrides, SCHEDULE_OVERRIDES_CSV)
 
                         _restore_message = (
                             f"{_restore_name}の"
@@ -9971,36 +10013,16 @@ if page == "閲覧":
         curr_done_df = curr_prog[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
         kentei_done_df = kentei_prog[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
 
-        def get_today_attendance_kind(att_df: pd.DataFrame, student_id: str, d: date) -> str:
-            if att_df is None or att_df.empty:
-                return ""
-            sid = str(student_id).strip()
-            ds = str(d)
-
-
-            tmp = att_df.copy()
-            tmp["student_id"] = tmp["student_id"].astype(str).fillna("").str.strip()
-            tmp["date"] = tmp["date"].astype(str).fillna("").str.strip()
-            if "kind" not in tmp.columns:
-                return ""
-            tmp["kind"] = tmp["kind"].astype(str).fillna("").str.strip().str.lower()
-
-
-            hit = tmp[(tmp["student_id"] == sid) & (tmp["date"] == ds)]
-            if hit.empty:
-                return ""
-            return str(hit.iloc[-1]["kind"]).strip().lower()
-
-
-        today_view["出欠完了"] = today_view["student_id"].apply(
-            lambda sid: is_attendance_done_today(att_df_for_status, sid, today)
-        )
-
+        student_ids_today = today_view["student_id"].unique()
+        attendance_done_by_id = {
+            sid: is_attendance_done_today(att_df_for_status, sid, today)
+            for sid in student_ids_today
+        }
+        today_view["出欠完了"] = today_view["student_id"].map(attendance_done_by_id)
 
         def calc_today_progress_done(sid: str) -> bool:
             # 最後の実績ではなく、同日の授業実績の有無を見る。
-            if (is_attendance_done_today(att_df_for_status, sid, today)
-                    and not attendance_requires_progress(att_df_for_status, sid, today)):
+            if attendance_done_by_id[sid] and not attendance_requires_progress(att_df_for_status, sid, today):
                 return True
 
 
@@ -10013,7 +10035,8 @@ if page == "閲覧":
             return bool(curr_done or kentei_done or skip_done)
 
 
-        today_view["進捗完了"] = today_view["student_id"].apply(calc_today_progress_done)
+        progress_done_by_id = {sid: calc_today_progress_done(sid) for sid in student_ids_today}
+        today_view["進捗完了"] = today_view["student_id"].map(progress_done_by_id)
 
 
         today_view["状態"] = today_view.apply(
@@ -10072,38 +10095,11 @@ if page == "閲覧":
             na_position="last"
         )
 
-        # 左フィルタ用に「次に見る候補」優先順を保存
-        candidate_names = [
-            str(x).strip()
-            for x in next_candidates["display_name"].fillna("").astype(str).tolist()
-            if str(x).strip()
-        ]
+        # 左フィルタの優先順を生徒IDで保持し、同名の生徒を区別する。
+        candidate_ids = next_candidates["student_id"].fillna("").astype(str).str.strip()
+        priority_order = list(dict.fromkeys(sid for sid in candidate_ids if sid))
+        st.session_state["sidebar_student_priority_ids"] = priority_order
 
-
-        today_names = []
-        if "display_name" in today_view.columns:
-            tmp_today = today_view.copy()
-            if "slot_num" in tmp_today.columns:
-                tmp_today = tmp_today.sort_values(by=["slot_num", "display_name"], na_position="last")
-            today_names = [
-                str(x).strip()
-                for x in tmp_today["display_name"].fillna("").astype(str).tolist()
-                if str(x).strip()
-            ]
-
-
-        priority_order = []
-        used_names = set()
-
-
-        for name in candidate_names + today_names:
-            if name and name not in used_names:
-                priority_order.append(name)
-                used_names.add(name)
-
-
-        st.session_state["sidebar_student_priority_order"] = priority_order
-        
         prev = st.session_state.get("_sidebar_priority_applied", [])
 
         if prev != priority_order:
@@ -10213,11 +10209,7 @@ if page == "閲覧":
                 st.success(_sub_progress_flash)
 
         # 出席カード用のヒントは全候補から作り、進捗画面では選択生徒の分だけを表示する。
-        _hint_selected_student_id = ""
-        if is_progress_input and selected_student != "（全員）":
-            _hint_student = students[students["display_name"] == selected_student_raw].head(1)
-            if not _hint_student.empty:
-                _hint_selected_student_id = str(_hint_student["student_id"].iloc[0]).strip()
+        _hint_selected_student_id = selected_student_id if is_progress_input else ""
 
         if is_daily_input and not next_candidates.empty:
             # 同じ生徒が複数コマにいる場合も、サブ課題の状態・操作は1回だけ表示する。
@@ -11413,8 +11405,8 @@ if page == "閲覧":
                     for sid in missing_progress_ids:
                         nm = name_map.get(sid, "")
                         label = f"{sid}｜{nm}" if nm else sid
-                        if st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}") and nm:
-                            st.session_state["pending_sidebar_student"] = nm
+                        if st.button(f"⚠ {label} を開く", key=f"jump_missing_{sid}"):
+                            st.session_state["pending_sidebar_student_id"] = sid
                             st.session_state["pending_input_mode"] = "進捗登録"
                             st.rerun()
                                 
@@ -11812,15 +11804,11 @@ if page == "閲覧":
                                                 memo,
                                                 count=_attendance_storage_count,
                                             )
-                                            save_attendance_log(att_df2)
-                                            write_csv_atomic(
-                                                ov2,
-                                                SCHEDULE_OVERRIDES_CSV,
-                                            )
-                                            write_csv_atomic(
-                                                seat2,
-                                                SEAT_ASSIGNMENTS_CSV,
-                                            )
+                                            save_classroom_csv_batch([
+                                                (ATTENDANCE_LOG_CSV, attendance_csv_rows(att_df2)),
+                                                (SCHEDULE_OVERRIDES_CSV, ov2),
+                                                (SEAT_ASSIGNMENTS_CSV, seat2),
+                                            ])
                                             st.success(
                                                 f"欠席で保存しました。予定 {cancel_count}件をキャンセルし、座席も外しました。"
                                             )
@@ -11829,9 +11817,10 @@ if page == "閲覧":
                                             # 同日の対象コマに付いた取消を解除してから通常出欠へ上書きする。
                                             ov2 = schedule_overrides.copy()
                                             att_base = att_df.copy()
-                                            if normalize_attendance_kind_for_lock(
+                                            restoring_cancel = normalize_attendance_kind_for_lock(
                                                 rec_kind
-                                            ) in ["absence", "cancel"]:
+                                            ) in ["absence", "cancel"]
+                                            if restoring_cancel:
                                                 for _slot in collect_plan_slots_for_student(
                                                     today_view,
                                                     sid,
@@ -11847,10 +11836,6 @@ if page == "閲覧":
                                                         d=today,
                                                         slot=_slot,
                                                     )
-                                                write_csv_atomic(
-                                                    ov2,
-                                                    SCHEDULE_OVERRIDES_CSV,
-                                                )
 
                                             att_df2 = upsert_attendance(
                                                 att_base,
@@ -11860,13 +11845,18 @@ if page == "閲覧":
                                                 memo,
                                                 count=_attendance_storage_count,
                                             )
-                                            save_attendance_log(att_df2)
+                                            if restoring_cancel:
+                                                save_classroom_csv_batch([
+                                                    (SCHEDULE_OVERRIDES_CSV, ov2),
+                                                    (ATTENDANCE_LOG_CSV, attendance_csv_rows(att_df2)),
+                                                ])
+                                            else:
+                                                save_attendance_log(att_df2)
                                             st.success("出欠記録を上書き保存しました。")
 
                                         if open_after_attendance_save:
-                                            if nm:
-                                                st.session_state["pending_sidebar_student"] = nm
-                                                st.session_state["pending_input_mode"] = "進捗登録"
+                                            st.session_state["pending_sidebar_student_id"] = sid
+                                            st.session_state["pending_input_mode"] = "進捗登録"
 
                                             # d299:
                                             # 自動ジャンプをONにした時だけ、検定/通常課題の寄せ先判定を行う。
@@ -12022,10 +12012,7 @@ if page == "閲覧":
                 # 集計対象は全体のまま、進捗モードの操作行だけ選択生徒へ限定する。
                 typing_operation_student_id = ""
                 if daily_input_mode == "進捗登録":
-                    if selected_student != "（全員）":
-                        _typing_selected = students[students["display_name"] == selected_student_raw].head(1)
-                        if not _typing_selected.empty:
-                            typing_operation_student_id = str(_typing_selected["student_id"].iloc[0]).strip()
+                    typing_operation_student_id = selected_student_id
                     if not typing_operation_student_id:
                         st.caption("生徒を選択するとタイピング操作を行えます。")
                     elif typing_operation_student_id not in typing_target_ids:
@@ -12207,171 +12194,31 @@ if page == "閲覧":
                             help="完了済み一覧を見たい時だけONにします。通常OFFの方が軽くなります。",
                         )
                         if show_typing_completed:
-                            with st.expander(f"完了・免除済み（{completed_count}件）", expanded=True):
-                                for _sid, _rec in typing_done_rows + typing_skip_rows:
-                                    _name = typing_student_name_map.get(_sid, "")
-                                    _label = f"{_sid}｜{_name}" if _name else _sid
-                                    _status = typing_status_label((_rec or {}).get("status", ""))
-                                    _completed_at = str((_rec or {}).get("completed_at", "")).strip()
-                                    _note = str((_rec or {}).get("note", "")).strip()
+                            for _sid, _rec in typing_done_rows + typing_skip_rows:
+                                _name = typing_student_name_map.get(_sid, "")
+                                _label = f"{_sid}｜{_name}" if _name else _sid
+                                _status = typing_status_label((_rec or {}).get("status", ""))
+                                _completed_at = str((_rec or {}).get("completed_at", "")).strip()
+                                _note = str((_rec or {}).get("note", "")).strip()
 
-                                    tc1, tc2 = st.columns([5, 1.5])
-                                    with tc1:
-                                        line = f"・**{_label}** ／ {_status}"
-                                        if _completed_at:
-                                            line += f" ／ {_completed_at[11:16] if len(_completed_at) >= 16 else _completed_at}"
-                                        if _note:
-                                            line += f" ／ {_note}"
-                                        st.markdown(line)
-                                    with tc2:
-                                        if (daily_input_mode != "進捗登録" or _sid == typing_operation_student_id) and st.button("↩ 未完了へ戻す", key=f"typing_undo_{today}_{_sid}"):
-                                            typing_df2 = delete_typing_log(
-                                                typing_df,
-                                                _sid,
-                                                today,
-                                            )
-                                            save_typing_log(typing_df2)
-                                            st.success(f"{_label} を未完了に戻しました。")
-                                            st.rerun()
-
-
-            # =====================================================
-            # =====================================================
-            # d237:
-            # 閲覧側のワンクリック取消は、カレンダー操作と重複して混乱しやすいため通常非表示。
-            # 予定の取消・解除・削除は月スケジュールカレンダーへ集約する。
-            # =====================================================
-        show_legacy_quick_cancel = not is_progress_input and st.checkbox(
-            "旧UI：閲覧から予定取消を表示（通常OFF）",
-            value=False,
-            key=f"show_legacy_quick_cancel_{today}",
-            help="通常は 管理（入力）→月スケジュールカレンダー の「取消」を使います。"
-        )
-        if show_legacy_quick_cancel:
-            # =====================================================
-            # ↩ 旧UI：今日の予定から取消
-            # =====================================================
-            with st.expander("↩ 旧UI：今日の予定から取消", expanded=False):
-                st.caption("通常は月スケジュールカレンダーの「取消」を使います。必要時だけここを使います。")
-
-
-                if today_view.empty:
-                    st.info("今日の予定がないため、取消対象はありません。")
-                else:
-                    cancel_src = today_view.copy()
-
-
-                    # 表示用に重複を抑える（同じ生徒×同じコマ）
-                    cancel_src["student_id"] = cancel_src["student_id"].astype(str).str.strip()
-                    cancel_src["slot"] = cancel_src["slot"].astype(str).str.strip()
-                    cancel_src["display_name"] = cancel_src["display_name"].fillna("").astype(str).str.strip()
-                    cancel_src = cancel_src.drop_duplicates(subset=["student_id", "slot"], keep="first").copy()
-
-
-                    # すでに今日 cancel 済みのものは除外
-                    ov_cancel_today = schedule_overrides.copy()
-                    if not ov_cancel_today.empty:
-                        for c in ["student_id", "date", "slot", "action"]:
-                            if c in ov_cancel_today.columns:
-                                ov_cancel_today[c] = ov_cancel_today[c].fillna("").astype(str).str.strip()
-
-
-                        ov_cancel_today = ov_cancel_today[
-                            (ov_cancel_today["date"] == today.strftime("%Y-%m-%d"))
-                            & (ov_cancel_today["action"].map(normalize_action_value) == "キャンセル")
-                        ].copy()
-
-
-                        canceled_keys = set(zip(
-                            ov_cancel_today["student_id"].astype(str).str.strip(),
-                            ov_cancel_today["slot"].astype(str).str.strip().map(normalize_slot),
-                        ))
-                    else:
-                        canceled_keys = set()
-
-
-                    cancel_src = cancel_src[
-                        ~cancel_src.apply(
-                            lambda r: (str(r.get("student_id", "")).strip(), normalize_slot(r.get("slot", ""))) in canceled_keys,
-                            axis=1
-                        )
-                    ].copy()
-
-
-                    if cancel_src.empty:
-                        st.success("取消できる予定はありません。")
-                    else:
-                        # d294:
-                        # 出欠登録済みの予定は、予定側から取消できないようにする。
-                        # 実績登録済み ＞ 予定取消。
-                        _quick_cancel_attended_keys = build_attended_student_date_keys(
-                            load_attendance_log()
-                        )
-
-                        for i, r in cancel_src.reset_index(drop=True).iterrows():
-                            sid = str(r.get("student_id", "")).strip()
-                            name = str(r.get("display_name", "")).strip()
-                            slot = str(r.get("slot", "")).strip()
-                            start = str(r.get("start", "")).strip()
-                            end = str(r.get("end", "")).strip()
-                            _quick_attendance_locked = is_attendance_locked_plan(
-                                _quick_cancel_attended_keys,
-                                sid,
-                                today,
-                            )
-
-
-                            c1, c2, c3 = st.columns([4, 2, 2])
-
-
-                            with c1:
-                                label = f"{sid}｜{name}" if name else sid
-                                time_label = f"{slot}コマ"
-                                if start or end:
-                                    time_label += f"（{start}〜{end}）".strip("〜")
-                                st.write(f"{label} / {time_label}")
-
-
-                            with c2:
-                                st.write(str(r.get("session_type", "")).strip() or "-")
-
-
-                            with c3:
-                                if _quick_attendance_locked:
-                                    st.caption("出欠登録済みのため取消不可")
-                                if st.button(
-                                    "取消",
-                                    key=f"quick_cancel_{today}_{sid}_{slot}_{i}",
-                                    disabled=_quick_attendance_locked,
-                                    help=(
-                                        "出欠登録済みの予定は、予定側から取消できません。"
-                                        "先に出欠記録を未登録へ戻してください。"
-                                        if _quick_attendance_locked
-                                        else "この予定を取消します。"
-                                    ),
-                                ):
-                                    ov2 = upsert_schedule_override_row(
-                                        schedule_overrides,
-                                        student_id=sid,
-                                        d=today,
-                                        slot=slot,
-                                        action="キャンセル",
-                                        note="旧UI：今日の予定から取消",
-                                    )
-                                    write_csv_atomic(ov2, SCHEDULE_OVERRIDES_CSV)
-
-                                    seat_assignments2 = remove_seat_assignment_for_plan(
-                                        seat_assignments,
-                                        d=today,
-                                        student_id=sid,
-                                        slot=slot,
-                                    )
-                                    write_csv_atomic(seat_assignments2, SEAT_ASSIGNMENTS_CSV)
-
-                                    st.success("取消しました。座席も空席にしました。")
-                                    st.rerun()
-
-
+                                tc1, tc2 = st.columns([5, 1.5])
+                                with tc1:
+                                    line = f"・**{_label}** ／ {_status}"
+                                    if _completed_at:
+                                        line += f" ／ {_completed_at[11:16] if len(_completed_at) >= 16 else _completed_at}"
+                                    if _note:
+                                        line += f" ／ {_note}"
+                                    st.markdown(line)
+                                with tc2:
+                                    if (daily_input_mode != "進捗登録" or _sid == typing_operation_student_id) and st.button("↩ 未完了へ戻す", key=f"typing_undo_{today}_{_sid}"):
+                                        typing_df2 = delete_typing_log(
+                                            typing_df,
+                                            _sid,
+                                            today,
+                                        )
+                                        save_typing_log(typing_df2)
+                                        st.success(f"{_label} を未完了に戻しました。")
+                                        st.rerun()
 
         # 対象日の例外入力UI（schedule_overrides.csv） ※ここだけ
         # - 「対象日の予定の下」専用
@@ -13284,56 +13131,24 @@ if page == "閲覧":
         st.divider()
         st.markdown("### 🔎 生徒ごとの詳細")
 
-        _detail_student_options = (
-            _forecast_students["display_name"]
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .replace("", pd.NA)
-            .dropna()
-            .tolist()
-        )
+        _forecast_names, _forecast_labels = student_choice_labels(_forecast_students)
+        _detail_ids_by_label = {label: sid for sid, label in _forecast_labels.items()}
+        _detail_labels = list(_detail_ids_by_label)
 
-        _default_detail_name = (
-            selected_student_raw
-            if selected_student != "（全員）"
-            and selected_student_raw in _detail_student_options
-            else (
-                _detail_student_options[0]
-                if _detail_student_options
-                else ""
-            )
-        )
-
-        if not _detail_student_options:
+        if not _detail_labels:
             st.info("詳細表示できる生徒がいません。")
         else:
-            _detail_name = st.selectbox(
+            _default_detail_label = _forecast_labels.get(selected_student_id, _detail_labels[0])
+            _detail_label = st.selectbox(
                 "詳しく見る生徒",
-                _detail_student_options,
-                index=_detail_student_options.index(
-                    _default_detail_name
-                ),
+                _detail_labels,
+                index=_detail_labels.index(_default_detail_label),
                 key="future_forecast_detail_student",
             )
-
-            _forecast_student_row = students[
-                students["display_name"].astype(str).str.strip()
-                == str(_detail_name).strip()
-            ].head(1)
-
-            if _forecast_student_row.empty:
-                st.warning("生徒情報が見つかりません。")
-            else:
-                _forecast_sid = str(
-                    _forecast_student_row.iloc[0].get(
-                        "student_id", ""
-                    )
-                ).strip()
-
-                st.markdown(
-                    f"👤 **{_forecast_sid}｜{_detail_name}**"
-                )
+            _forecast_sid = _detail_ids_by_label.get(_detail_label)
+            if _forecast_sid:
+                _detail_name = _forecast_names[_forecast_sid]
+                st.markdown(f"👤 **{_forecast_sid}｜{_detail_name}**")
 
                 # =================================================
                 # 1) 現在のカリキュラム修了予測
@@ -13453,10 +13268,10 @@ if page == "閲覧":
         st.caption("※ ここは『進捗チェック』です。課題そのものの登録/編集/削除は 管理（入力） → 📘 カリキュラム管理 で行います。")
         if curr_courses.empty or curr_tasks.empty or not curr_prog_available:
             st.info("curriculum_courses/tasks/progress のCSVが揃っていないため、この機能はスキップします。")
-        elif selected_student == "（全員）":
+        elif not selected_student_id:
             st.info("左のフィルタから、生徒を1人選んでください。")
         else:
-            student_row = students[students["display_name"] == selected_student_raw].head(1)
+            student_row = students[students["student_id"].astype(str).str.strip().eq(selected_student_id)].head(1)
 
             if student_row.empty:
                 st.warning("生徒情報が見つかりません。")
@@ -13470,27 +13285,11 @@ if page == "閲覧":
                     st.info("curriculum_courses/tasks/progress のCSVが揃っていないため、この機能はスキップします。")
                     can_render_tab0 = False
 
-                if selected_student == "（全員）":
+                if not selected_student_id:
                     st.info("左のフィルタから、生徒を1人選んでください。")
                     can_render_tab0 = False
 
                 if can_render_tab0:
-                    student_row = students[students["display_name"] == selected_student_raw].head(1)
-                    if student_row.empty:
-                        st.warning("生徒情報が見つかりません。")
-                    else:
-                        student_id = str(student_row["student_id"].iloc[0]).strip()
-                    # st.markdown(f"👤 **編集対象**：{student_id}｜{selected_student}")
-
-                        # ここから下の tab0 の残り処理をインデント1段下げて入れる
-
-                    student_row = students[students["display_name"] == selected_student_raw].head(1)
-                    if student_row.empty:
-                        st.warning("生徒情報が見つかりません。")
-                        st.stop()
-                    student_id = str(student_row["student_id"].iloc[0]).strip()
-                  #  st.markdown(f"👤 **編集対象**：{student_id}｜{selected_student}")
-
                     _map_cancel_notice = st.session_state.pop("tech_map_course_cancel_notice", None)
                     if _map_cancel_notice and _map_cancel_notice[0] == student_id:
                         st.info(
@@ -13971,6 +13770,7 @@ if page == "閲覧":
                         if override_done_lock:
                             st.warning("⚠ 完了済み課題の編集ロックを解除中です。完了済みのプルダウンも変更できます。")
                         updated_rows = []
+                        has_visible_task = False
 
                         state_options = ["未実施", "完了", "スキップ"]
 
@@ -14073,62 +13873,43 @@ if page == "閲覧":
                                             st.success(f"完了日を {prev_done_date} → {_new_done_date} に修正しました。")
                                             st.rerun()
 
-                            _newly_completed = selected_state == "完了" and default_state != "完了"
+                            has_visible_task = True
+                            if disabled or (task_id in done_map and selected_state == default_state):
+                                continue
+                            completed = selected_state == "完了"
                             updated_rows.append({
                                 "student_id": student_id,
                                 "course_id": str(selected_course_id).strip(),
                                 "task_id": task_id,
-                                "is_done": "true" if selected_state == "完了" else "false",
+                                "is_done": "true" if completed else "false",
                                 "is_skip": "true" if selected_state == "スキップ" else "false",
-                                "done_date": (
-                                    dt.date.today().isoformat()
-                                    if _newly_completed
-                                    else prev_done_date
-                                ) if selected_state == "完了" else "",
-                                "recorded_at": (
-                                    datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                    if _newly_completed
-                                    else prev_recorded_at
-                                ) if selected_state == "完了" else "",
-                                "note": ""
+                                "done_date": dt.date.today().isoformat() if completed else "",
+                                "recorded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S") if completed else "",
                             })
 
+                        if st.button("💾 保存（カリキュラム課題）", disabled=not has_visible_task):
+                            if not updated_rows:
+                                st.info("変更はありません。")
+                            else:
+                                try:
+                                    save_task_progress_updates(
+                                        CURRICULUM_PROGRESS_CSV,
+                                        ("student_id", "course_id", "task_id"),
+                                        updated_rows,
+                                    )
+                                except (OSError, ValueError):
+                                    st.error("カリキュラム課題の進捗を保存できませんでした。内容を確認して再試行してください。")
+                                    st.stop()
 
+                                # d272:
+                                # 保存後は、次回表示時にCSV側の状態を正としてプルダウンを再同期する。
+                                for _r in updated_rows:
+                                    _tid = str(_r.get("task_id", "")).strip()
+                                    _k = f"curr_state_{student_id}_{selected_course_id}_{_tid}"
+                                    st.session_state.pop(f"{_k}__source_default", None)
 
-
-                        if st.button("💾 保存（カリキュラム課題）", disabled=not updated_rows):
-                            new_df = pd.DataFrame(updated_rows)
-
-
-                            # 非表示課題の履歴は残し、今回入力した課題だけ置き換える。
-                            updated_task_ids = new_df["task_id"].astype(str).str.strip()
-                            others = curr_prog[
-                                ~(
-                                    (curr_prog["student_id"].astype(str).str.strip() == student_id)
-                                    & (curr_prog["course_id"].astype(str).str.strip() == str(selected_course_id).strip())
-                                    & curr_prog["task_id"].astype(str).str.strip().isin(updated_task_ids)
-                                )
-                            ].copy()
-
-
-                            if "is_skip" not in others.columns:
-                                others["is_skip"] = "false"
-                            if "recorded_at" not in others.columns:
-                                others["recorded_at"] = ""
-
-
-                            save_df = pd.concat([others, new_df], ignore_index=True)
-                            write_csv_atomic(save_df, CURRICULUM_PROGRESS_CSV)
-
-                            # d272:
-                            # 保存後は、次回表示時にCSV側の状態を正としてプルダウンを再同期する。
-                            for _r in updated_rows:
-                                _tid = str(_r.get("task_id", "")).strip()
-                                _k = f"curr_state_{student_id}_{selected_course_id}_{_tid}"
-                                st.session_state.pop(f"{_k}__source_default", None)
-
-                            st.success("保存しました。")
-                            st.rerun()
+                                st.success("保存しました。")
+                                st.rerun()
 
                         if is_locked_done_tasks:
                             st.caption("※ 完了済みの課題は誤操作防止のためロックしています（右の⚠で解除できます）。")
@@ -14152,7 +13933,7 @@ if page == "閲覧":
                                     log, student_id, _tm_context[1], "done"
                                 ).any()
                                 if _tm_available:
-                                    st.caption(f"MAP更新の対象：{selected_student_raw} さん ／ {course_label_by_id[_tm_context[1]]}")
+                                    st.caption(f"MAP更新の対象：{selected_student} さん ／ {course_label_by_id[_tm_context[1]]}")
                                 else:
                                     st.info("保存時のコースまたは完了記録を確認できません。カリキュラムの記録を確認してください。")
                                     st.session_state.pop("tech_map_update_context", None)
@@ -14168,7 +13949,7 @@ if page == "閲覧":
                             if _tm_available and st.session_state.get("tech_map_update_context") == _tm_context:
                                 from tech_map_update_ui import render as render_map_update
                                 _tm_sid, _tm_course, _tm_day = _tm_context
-                                render_map_update(st, DATA_DIR, _tm_sid, selected_student_raw,
+                                render_map_update(st, DATA_DIR, _tm_sid, selected_student,
                                                   _tm_course, dt.date.fromisoformat(_tm_day), student_status_display)
     
     
@@ -14180,20 +13961,11 @@ if page == "閲覧":
 
         if kentei_tasks.empty or not kentei_prog_available:
             st.info("kentei_tasks / kentei_progress が揃っていないため、この機能はスキップします。")
-        elif selected_student == "（全員）":
+        elif not selected_student_id:
             st.info("左のフィルタから、生徒を1人選んでください。")
         else:
-            student_row = students[students["display_name"] == selected_student_raw].head(1)
-
-
-            if student_row.empty:
-                st.warning("生徒情報が見つかりません。")
-            else:
-                student_id = str(student_row["student_id"].iloc[0]).strip()
-                st.markdown(f"👤 **編集対象**：{student_id}｜{selected_student}")
-
-
-            # ↓↓↓ ここから下を全部インデント1段下げる ↓↓↓
+            student_id = selected_student_id
+            st.markdown(f"👤 **編集対象**：{student_id}｜{selected_student}")
             if kentei_tasks.empty:
                 st.info("この級の課題が登録されていません。")
 
@@ -14603,6 +14375,7 @@ if page == "閲覧":
             if not tasks.empty:
                 st.markdown("### 課題一覧")
             updated = []
+            has_visible_task = False
 
 
             state_options = ["未実施", "完了", "スキップ"]
@@ -14644,43 +14417,32 @@ if page == "閲覧":
                     format_func=status_label
                 )
 
+                has_visible_task = True
+                if disabled or (task_id in done_map and selected_state == default_state):
+                    continue
+                completed = selected_state == "完了"
                 updated.append({
                     "student_id": student_id,
                     "grade": grade_sel,
                     "task_id": task_id,
-                    "is_done": "true" if selected_state == "完了" else "false",
+                    "is_done": "true" if completed else "false",
                     "is_skip": "true" if selected_state == "スキップ" else "false",
-                    "done_date": (
-                        dt.date.today().isoformat()
-                        if selected_state == "完了" and default_state != "完了"
-                        else prev_done_date
-                    ) if selected_state == "完了" else "",
-                    "note": ""
+                    "done_date": dt.date.today().isoformat() if completed else "",
                 })
 
-
-            if st.button("💾 保存（検定課題）", disabled=is_locked or not updated):
-                new_df = pd.DataFrame(updated)
-
-
-                others = kentei_prog[
-                    ~(
-                        (kentei_prog["student_id"].astype(str).str.strip() == student_id)
-                        & (kentei_prog["grade"].astype(str).str.strip() == grade_sel)
-                        & kentei_prog["task_id"].astype(str).str.strip().isin(new_df["task_id"])
-                    )
-                ].copy()
-
-
-                if "is_skip" not in others.columns:
-                    others["is_skip"] = "false"
-
-
-                save_df = pd.concat([others, new_df], ignore_index=True)
-                write_csv_atomic(save_df, KENTEI_PROGRESS_CSV)
-
-                st.success("保存しました。")
-                st.rerun()
+            if st.button("💾 保存（検定課題）", disabled=is_locked or not has_visible_task):
+                if not updated:
+                    st.info("変更はありません。")
+                else:
+                    try:
+                        save_task_progress_updates(
+                            KENTEI_PROGRESS_CSV, ("student_id", "grade", "task_id"), updated,
+                        )
+                    except (OSError, ValueError):
+                        st.error("検定課題の進捗を保存できませんでした。内容を確認して再試行してください。")
+                        st.stop()
+                    st.success("保存しました。")
+                    st.rerun()
 
             # =========================================================
             # 🎓 検定 合格登録（B方式）
@@ -14704,7 +14466,7 @@ if page == "閲覧":
                 results_df = _view_kentei_results.copy()
 
                 # 対象生徒：左フィルタで選ばれていれば固定、なければ選択
-                if selected_student == "（全員）":
+                if not selected_student_id:
                     st.info("左のフィルタから、生徒を1人選んでください。")
                     st.stop()
 
@@ -15164,13 +14926,12 @@ if page == "閲覧":
             # d282:
             # 左サイドバーの生徒フィルタが選ばれている時は、それを優先する。
             # その場合、画面内の「生徒を選択」は非表示になるため、動きが分かるように明記する。
-            if selected_student != "（全員）":
-                student_row = history_students[history_students["display_name"] == str(selected_student).strip()].head(1)
-                if student_row.empty:
+            if selected_student_id:
+                if selected_student_id not in history_students["student_id"].tolist():
                     st.info("左の生徒フィルタに該当する生徒が見つかりません。")
                     sid = None
                 else:
-                    sid = str(student_row.iloc[0]["student_id"]).strip()
+                    sid = selected_student_id
                     st.caption(f"対象生徒：{sid} | {selected_student}")
                     st.caption("左サイドバーの生徒フィルタを反映中です。画面内の「生徒を選択」は非表示になります。")
             else:
@@ -15427,8 +15188,8 @@ if page == "閲覧":
             if selected_grade != "（全て）":
                 scratch_view = scratch_view[scratch_view["grade"] == selected_grade]
 
-            if selected_student != "（全員）":
-                scratch_view = scratch_view[scratch_view["display_name"] == selected_student]
+            if selected_student_id:
+                scratch_view = scratch_view[scratch_view["student_id"].astype(str).str.strip().eq(selected_student_id)]
 
             if show_today_only:
                 scratch_view = scratch_view[
@@ -15549,7 +15310,7 @@ if page == "閲覧":
             scratch_best_small = pd.DataFrame(columns=["student_id", "scratch_best"])
 
         summary = students.copy()
-        _summary_status = student_status_display(students_enrollment_source, dt.date.today())
+        _summary_status = _sidebar_status
         _status_by_id = students_enrollment_source[["student_id"]].copy()
         _status_by_id[["状態", "状態確認"]] = _summary_status[["状態", "状態確認"]]
         summary = summary.merge(_status_by_id, on="student_id", how="left")
@@ -15564,8 +15325,8 @@ if page == "閲覧":
         # 状態は全員一覧でも表示する。選択された生徒の履歴は現在状態で除外しない。
         if selected_grade != "（全て）":
             summary = summary[summary["grade"] == selected_grade]
-        if selected_student != "（全員）":
-            summary = summary[summary["display_name"] == selected_student_raw]
+        if selected_student_id:
+            summary = summary[summary["student_id"].astype(str).str.strip().eq(selected_student_id)]
         if show_today_only:
             summary = summary[summary["student_id"].astype(str).str.strip().isin(check_today_student_ids)]
         show_cols = ["grade", "display_name", "状態", "状態確認", "number_of_times", "scratch_best", "best_score", "done_total"]
@@ -15590,8 +15351,8 @@ if page == "閲覧":
         done_view = log_done.copy()
         if selected_grade != "（全て）":
             done_view = done_view[done_view["grade"] == selected_grade]
-        if selected_student != "（全員）":
-            done_view = done_view[done_view["display_name"] == selected_student_raw]
+        if selected_student_id:
+            done_view = done_view[done_view["student_id"].astype(str).str.strip().eq(selected_student_id)]
         if selected_curriculum != "（全て）":
             done_view = done_view[done_view["curriculum"] == selected_curriculum]
         if show_today_only and "student_id" in done_view.columns:
@@ -15617,8 +15378,8 @@ if page == "閲覧":
         latest_filtered = latest.copy()
         if selected_grade != "（全て）":
             latest_filtered = latest_filtered[latest_filtered["grade"] == selected_grade]
-        if selected_student != "（全員）":
-            latest_filtered = latest_filtered[latest_filtered["display_name"] == selected_student_raw]
+        if selected_student_id:
+            latest_filtered = latest_filtered[latest_filtered["student_id"].astype(str).str.strip().eq(selected_student_id)]
         if selected_curriculum != "（全て）":
             latest_filtered = latest_filtered[latest_filtered["curriculum"] == selected_curriculum]
         if selected_status != "（全て）":
@@ -16819,23 +16580,6 @@ elif page == "管理（入力）":
                                 )
                             )
 
-                            latest_seats = safe_read_csv(
-                                SEAT_ASSIGNMENTS_CSV,
-                                SEAT_ASSIGNMENT_COLS,
-                                stop_on_missing=False,
-                            )
-                            latest_seats = (
-                                remove_seat_assignment_for_plan(
-                                    latest_seats,
-                                    d=_source_d,
-                                    student_id=_sid,
-                                    slot=_source_slot,
-                                )
-                            )
-                            write_csv_atomic(
-                                latest_seats,
-                                SEAT_ASSIGNMENTS_CSV,
-                            )
 
                         elif _rtype == "欠席":
                             approved_overrides = (
@@ -16857,23 +16601,6 @@ elif page == "管理（入力）":
                                 )
                             )
 
-                            latest_seats = safe_read_csv(
-                                SEAT_ASSIGNMENTS_CSV,
-                                SEAT_ASSIGNMENT_COLS,
-                                stop_on_missing=False,
-                            )
-                            latest_seats = (
-                                remove_seat_assignment_for_plan(
-                                    latest_seats,
-                                    d=_source_d,
-                                    student_id=_sid,
-                                    slot=_source_slot,
-                                )
-                            )
-                            write_csv_atomic(
-                                latest_seats,
-                                SEAT_ASSIGNMENTS_CSV,
-                            )
                         else:
                             _approved_session_type = (
                                 "自習"
@@ -16905,10 +16632,18 @@ elif page == "管理（入力）":
                                 )
                             )
 
-                        write_csv_atomic(
-                            approved_overrides,
-                            SCHEDULE_OVERRIDES_CSV,
-                        )
+                        changes = []
+                        if _rtype in ["振替", "欠席"]:
+                            latest_seats = safe_read_csv(
+                                SEAT_ASSIGNMENTS_CSV,
+                                SEAT_ASSIGNMENT_COLS,
+                                stop_on_missing=False,
+                            )
+                            latest_seats = remove_seat_assignment_for_plan(
+                                latest_seats, d=_source_d, student_id=_sid, slot=_source_slot,
+                            )
+                            changes.append((SEAT_ASSIGNMENTS_CSV, latest_seats))
+                        changes.append((SCHEDULE_OVERRIDES_CSV, approved_overrides))
 
                         inbox_latest = load_transfer_inbox()
                         _mask = (
@@ -16917,6 +16652,10 @@ elif page == "管理（入力）":
                             .str.strip()
                             .eq(_rid)
                         )
+                        current_request = inbox_latest.loc[_mask]
+                        if len(current_request) != 1 or current_request.iloc[0].to_dict() != _r.to_dict():
+                            st.error("受付の内容が変更されています。未承認一覧を読み直してください。")
+                            st.stop()
                         inbox_latest.loc[
                             _mask,
                             "status",
@@ -16927,7 +16666,8 @@ elif page == "管理（入力）":
                         ] = datetime.now().strftime(
                             "%Y-%m-%d %H:%M:%S"
                         )
-                        save_transfer_inbox(inbox_latest)
+                        changes.append((TRANSFER_INBOX_CSV, transfer_inbox_csv_rows(inbox_latest)))
+                        save_classroom_csv_batch(changes)
 
                         if _rtype == "振替":
                             st.success(
