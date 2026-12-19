@@ -2567,8 +2567,12 @@ def monthly_count_plan(year, month, students_df, monthly_df, overrides_df, times
     )
 
 
-def monthly_count_data(year, month, students_df, plan_df, monthly_df, overrides_df, attendance_df, confirmation):
-    """回数確認の共通集計。予定は対象日在籍、実績・表示候補は履歴を保護する。"""
+def monthly_count_data(year, month, students_df, plan_df, monthly_df, overrides_df,
+                       attendance_df, confirmation, *, effective_plan_index: pd.Index | None = None):
+    """回数確認の共通集計。予定は対象日在籍、実績・表示候補は履歴を保護する。
+
+    判定済みの場合は、同じ plan_df の有効行のインデックスを使う。
+    """
     start = dt.date(int(year), int(month), 1)
     end = (pd.Timestamp(start) + pd.offsets.MonthEnd(0)).date()
     ym = start.strftime("%Y-%m")
@@ -2614,7 +2618,10 @@ def monthly_count_data(year, month, students_df, plan_df, monthly_df, overrides_
     for sid in ids:
         names.setdefault(sid, f"{sid} | （マスタ未登録）")
 
-    effective = calendar_effective_rows(plan_month, students_df)
+    if effective_plan_index is None:
+        effective = calendar_effective_rows(plan_month, students_df)
+    else:
+        effective = plan_month.loc[plan_month.index.isin(effective_plan_index)].copy()
     for col in ["session_type", "reason", "note"]:
         if col not in effective.columns:
             effective[col] = ""
@@ -23207,7 +23214,8 @@ elif page == "管理（入力）":
                     def _count_context_for_month(_year, _month):
                         _key = (int(_year), int(_month))
                         if _key not in _count_contexts:
-                            _plan = calendar_month if _key == (int(target_year), int(target_month)) else monthly_count_plan(
+                            _is_displayed_month = _key == (int(target_year), int(target_month))
+                            _plan = calendar_month if _is_displayed_month else monthly_count_plan(
                                 _year, _month, students_enrollment_source, monthly_schedule,
                                 schedule_overrides, timeslots,
                                 resolved_overrides_df=_calendar_resolved_overrides,
@@ -23215,6 +23223,9 @@ elif page == "管理（入力）":
                             _count_contexts[_key] = monthly_count_data(
                                 _year, _month, students_enrollment_source, _plan, monthly_schedule,
                                 schedule_overrides, monthly_attendance, _count_confirmation,
+                                effective_plan_index=(
+                                    calendar_effective.index if _is_displayed_month and not _calendar_count_error else None
+                                ),
                             )
                         return _count_contexts[_key]
 

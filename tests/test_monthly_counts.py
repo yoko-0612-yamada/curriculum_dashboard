@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 from streamlit.testing.v1 import AppTest
@@ -14,10 +14,12 @@ from .support import RegressionCase
 
 
 class MonthlyCountTests(RegressionCase):
-    def context(self, students, plans=None, attendance=None, confirmation=None, month=10, overrides=None):
+    def context(self, students, plans=None, attendance=None, confirmation=None, month=10, overrides=None,
+                **kwargs):
         plans = pd.DataFrame(plans or [])
         return self.call('monthly_count_data', 2026, month, pd.DataFrame(students), plans,
-                         plans, pd.DataFrame(overrides or []), pd.DataFrame(attendance or []), confirmation or {})
+                         plans, pd.DataFrame(overrides or []), pd.DataFrame(attendance or []), confirmation or {},
+                         **kwargs)
 
     def test_boundaries_flags_contracts_and_history_ids(self):
         students = [
@@ -29,11 +31,28 @@ class MonthlyCountTests(RegressionCase):
         ]
         plans = [dict(student_id=sid, date=f'2026-10-{day}', slot='1', session_type='授業')
                  for sid in ['JOIN', 'LEAVE', 'OFF', 'ENDED', 'OLD'] for day in ['10','15','20','21']]
-        c = self.context(students, plans, [dict(student_id='MISSING', date='2026-10-01', kind='lesson')]*2)
+        plans += [
+            dict(student_id='CANCELED', date='2026-10-21', session_type='授業', override_status='キャンセル'),
+            dict(student_id='OFF', date='2026-09-20', session_type='授業'),
+        ]
+        attendance = [dict(student_id='MISSING', date='2026-10-01', kind='lesson')]*2 + [
+            dict(student_id='ENDED', date='2026-10-01', kind='lesson'),
+            dict(student_id='ENDED', date='2026-10-02', kind='自習'),
+        ]
+        overrides = [dict(student_id='OVERRIDE', date='2026-10-02', action='キャンセル')]
+        c = self.context(students, plans, attendance, overrides=overrides)
+        shared = self.call('calendar_effective_rows', pd.DataFrame(plans), pd.DataFrame(students))
+        check_again = Mock(side_effect=AssertionError('有効予定を再判定しました'))
+        with patch.dict(self.ns, calendar_effective_rows=check_again):
+            reused = self.context(students, plans, attendance, overrides=overrides,
+                                  effective_plan_index=shared.index)
+        check_again.assert_not_called()
+        pd.testing.assert_frame_equal(reused.pop('effective'), c.pop('effective'))
+        self.assertEqual(reused, c)
         self.assertEqual(c['planned'], {'JOIN':3, 'LEAVE':3, 'OFF':4})
-        self.assertEqual(c['actual']['MISSING'], 2)
+        self.assertEqual(c['actual'], {'MISSING':2, 'ENDED':1})
         self.assertEqual(c['names']['MISSING'], 'MISSING | （マスタ未登録）')
-        self.assertEqual(c['ids'], {'JOIN','LEAVE','OFF','ENDED','OLD','MISSING'})
+        self.assertEqual(c['ids'], {'JOIN','LEAVE','OFF','ENDED','OLD','MISSING','CANCELED','OVERRIDE'})
         self.assertEqual(c['targets']['OFF'], '4')
         self.assertEqual(c['targets']['JOIN'], '4')  # no proration
         historical = self.context(students, [dict(student_id='OLD', date='2026-09-01', session_type='授業')],
@@ -67,8 +86,9 @@ class MonthlyCountTests(RegressionCase):
         self.assertEqual(self.context(students, confirmation={'confirmed_dates':dates})['state'], '確定済み')
         self.assertEqual(self.context(students, confirmation={'confirmed_dates':dates[:1]})['state'], '一部日付のみ確定')
         for change in [dict(join_date='invalid'),dict(join_date='2026-11-01',leave_date='2026-10-01')]:
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.context([dict(student_id='S', **change)])
+            for kwargs in ({}, {'effective_plan_index': pd.Index([])}):
+                with self.subTest(change=change, shared=bool(kwargs)), self.assertRaises(ValueError):
+                    self.context([dict(student_id='S', **change)], **kwargs)
 
 
 class MonthlyCountUiTests(unittest.TestCase):
@@ -109,13 +129,18 @@ class MonthlyCountUiTests(unittest.TestCase):
         at.toggle(key='monthly_cross_count_open_2026_10').set_value(visible).run()
         self.assertFalse(at.exception, [e.message for e in at.exception])
 
-    def observe_adjacent_count_calls(self, f):
+    def observe_count_calls(self, f):
         # Instrument the fixture copy only. Hiding the dataframe would not prove the work was skipped.
         anchor = 'def monthly_count_data('
         source = f.app.read_text(encoding='utf-8')
         self.assertEqual(source.count(anchor), 1)
         f.app.write_text(source.replace(anchor, (
             'st.session_state.setdefault("test_adjacent_count_calls", [])\n'
+            'st.session_state["test_eligibility_calls"] = 0\n'
+            '_original_effective_rows = calendar_effective_rows\n'
+            'def calendar_effective_rows(*args, **kwargs):\n'
+            '    st.session_state["test_eligibility_calls"] += 1\n'
+            '    return _original_effective_rows(*args, **kwargs)\n\n\n'
             '_original_monthly_count_plan = monthly_count_plan\n'
             'def monthly_count_plan(year, month, *args, **kwargs):\n'
             '    st.session_state["test_adjacent_count_calls"].append((int(year), int(month)))\n'
@@ -361,24 +386,31 @@ class MonthlyCountUiTests(unittest.TestCase):
 
     def test_main_cross_and_generation_share_counts_and_targets(self):
         f=self.fixture()
-        self.observe_adjacent_count_calls(f)
-        f.write('students.csv',[dict(student_id=sid,display_name=sid,is_active=flag,join_date=start,leave_date=end,number_of_times='4')
+        self.observe_count_calls(f)
+        f.write('students.csv',[dict(student_id=sid,display_name=sid,is_active=flag,join_date=start,leave_date=end,
+                                     number_of_times={'OVER':'1','UNSET':'0'}.get(sid,'4'))
             for sid,flag,start,end in [('JOIN','true','2026-10-15',''),('LEAVE','true','','2026-10-20'),
-                                     ('OFF','false','2026-01-01','2026-10-31'),('ENDED','true','','2026-09-30'),('ZERO','true','','')]])
+                                     ('OFF','false','2026-01-01','2026-10-31'),('ENDED','true','','2026-09-30'),
+                                     ('ZERO','true','',''),('OVER','true','',''),('UNSET','true','','')]])
         rows = [dict(student_id=sid, date=f'2026-10-{day}', slot='1', session_type='授業', reason='通常')
                 for sid in ['JOIN','LEAVE','OFF','ENDED'] for day in ['10','15','20','21']]
         rows.extend([
             dict(rows[1]),  # An existing duplicate still triggers a warning and counts once.
             dict(rows[0], student_id='ZERO', date='2026-09-10'),
             dict(rows[0], student_id='ZERO', date='2026-11-10'),
+            dict(rows[0], student_id='OVER', date='2026-10-10'),
+            dict(rows[0], student_id='OVER', date='2026-10-15'),
         ])
         f.write('monthly_schedule.csv', rows)
         f.write('student_schedule.csv',[dict(student_id='OFF',weekday='水',slot='1',session_type='授業',week_pattern='毎週')])
         before={p:(p.read_bytes(),p.stat().st_mtime_ns) for p in f.data.glob('*.csv')}
         at=self.launch(f)
         table=next(d.value for d in at.dataframe if '予定授業回数' in d.value.columns).set_index('生徒')
+        self.assertEqual(at.session_state['test_eligibility_calls'], 1)
         self.assertFalse(at.toggle(key='monthly_cross_count_open_2026_10').value)
         self.assertTrue(any('重複予定あり' in warning.value for warning in at.warning))
+        self.assertIn('確認が必要：少ない 4人 / 多い 1人 / 月回数未設定 1人',
+                      [warning.value for warning in at.warning])
         self.assertFalse(any('今月(10月)' in item.value.columns for item in at.dataframe))
         self.assertEqual(at.session_state['test_adjacent_count_calls'], [])
         self.set_adjacent_comparison(at, True)
@@ -403,6 +435,25 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assertEqual(preview.loc['OFF','予定回数'],4)
         self.assertEqual(preview.loc['ZERO','予定回数'],0)
         self.assertEqual({p:(p.read_bytes(),p.stat().st_mtime_ns) for p in before},before)
+
+    def test_invalid_enrollment_keeps_error_with_and_without_plans(self):
+        f = self.fixture()
+        f.write('students.csv', [dict(student_id='BAD', display_name='架空生徒',
+                                      is_active='true', join_date='invalid')])
+        f.write('monthly_schedule.csv', [dict(student_id='BAD', date='2026-10-01',
+                                              slot='1', session_type='授業')])
+        at = self.launch(f)
+        errors = [item.value for item in at.error]
+        self.assertTrue(any('カレンダーの人数を集計できません' in error for error in errors))
+        self.assertTrue(any('回数集計はできません。在籍日付を確認してください' in error for error in errors))
+
+        f.write('monthly_schedule.csv', [])
+        at.run()
+        self.assertFalse(at.exception, [item.message for item in at.exception])
+        errors = [item.value for item in at.error]
+        self.assertFalse(any('カレンダーの人数を集計できません' in error for error in errors))
+        self.assertTrue(any('回数集計はできません。在籍日付を確認してください' in error for error in errors))
+        self.assertFalse(any('予定授業回数' in item.value.columns for item in at.dataframe))
 
     def test_actual_only_missing_master_confirmed_zero_and_adjacent_history(self):
         f=self.fixture()
