@@ -129,6 +129,11 @@ class PreparationSeatUiTests(unittest.TestCase):
             dict(student_id=student, default_seat_no=seat) for student, seat in students_and_seats
         ])
 
+    def seat_schedule(self, app):
+        tables = [table for table in app.dataframe if {"コマ", "席", "生徒", "状態"} <= set(table.value.columns)]
+        self.assertEqual(len(tables), 1)
+        return tables[0]
+
     def test_preparation_prefers_saved_seat_then_saves_the_confirmed_basic_and_manual_choices(self):
         self.plans(("002", "1"), ("002", "2"), ("002", "3"), ("002", "4"), ("2", "1"))
         self.basic_seats(("002", "4"), ("2", "2"))
@@ -243,8 +248,9 @@ class PreparationSeatUiTests(unittest.TestCase):
         nodes = list(app)
         self.assertLess(nodes.index(link), nodes.index(heading))
         self.assertLess(nodes.index(heading), nodes.index(notice))
-        self.assertTrue(any("表示中コマの予定と座席" in item.value for item in app.markdown))
-        self.assertTrue(any("今日の予定（座席確認）" in item.value for item in app.markdown))
+        self.assertEqual(sum("今日の予定と座席" in item.value for item in app.markdown), 1)
+        self.assertFalse(any("表示中コマの予定と座席" in item.value or "今日の予定（座席確認）" in item.value
+                             for item in app.markdown))
 
         for slot in ("2", "3"):
             app.selectbox(key=f"seat_grid_{self.day}_{slot}_1").set_value("002").run()
@@ -257,6 +263,79 @@ class PreparationSeatUiTests(unittest.TestCase):
         self.assertEqual(set(zip(saved["student_id"], saved["slot"])), {("2", "1"), ("002", "2"), ("002", "3")})
         for filename in ("monthly_schedule.csv", "schedule_overrides.csv"):
             self.assertEqual(self.fixture.snapshot(filename)[filename], before[filename])
+
+    def test_single_seat_schedule_preserves_statuses_and_filters_display_only(self):
+        same_name = "同姓同名（架空）"
+        self.records.write("students.csv", [
+            dict(student_id=sid, display_name=name, is_active="true")
+            for sid, name in (
+                ("002", same_name), ("2", same_name), ("003", "次のコマ（架空）"), ("004", "取消（架空）"),
+                ("005", "復活（架空）"),
+            )
+        ])
+        self.plans(("002", "1"), ("003", "2"), ("004", "2"), ("005", "2"))
+        self.records.write("schedule_overrides.csv", [
+            dict(date=self.day, student_id="004", slot="2", action="キャンセル", note="架空の取消"),
+            dict(date=self.day, student_id="005", slot="2", action="キャンセル", note="架空の旧取消"),
+            dict(date=self.day, student_id="005", slot="2", action="追加", session_type="授業", note="架空の復活"),
+        ])
+        self.records.write("seat_assignments.csv", [
+            self.seat_row("2", "1", "3", note="架空の席メモ"),
+            self.seat_row("002", "02", "3"),
+            self.seat_row("__RESERVED__", "2", "2"),
+            self.seat_row("004", "2", "1"),
+            self.seat_row("005", "2", "5"),
+        ])
+        self.basic_seats(("002", "1"), ("003", "4"), ("004", "5"))
+        before = self.fixture.snapshot(
+            "monthly_schedule.csv", "schedule_overrides.csv", "seat_assignments.csv", "default_seats.csv",
+        )
+
+        app = self.launch("座席")
+        self.assertFalse(app.toggle(key="seat_schedule_all_slots").value)
+        app.selectbox(key="seat_display_slot").set_value("1").run()
+        self.assert_app(app)
+        current = self.seat_schedule(app)
+        self.assertEqual(len(current.value), 2)
+        rows = current.value[["コマ", "席", "生徒", "状態"]].itertuples(index=False, name=None)
+        self.assertEqual(set(rows), {
+            ("1", "⚠ 未配置", same_name, "予定あり"),
+            ("1", "席3", same_name, "座席登録のみ"),
+        })
+        self.assertNotIn("text-decoration: line-through", current.proto.arrow_data.styler.styles)
+        warning = [item.value for item in app.warning if "未配置" in item.value]
+        self.assertEqual(len(warning), 1)
+        self.assertIn("未配置の予定が 2 件あります。", warning[0])
+        self.assertIn("2コマ：次のコマ（架空）", warning[0])
+
+        app.toggle(key="seat_schedule_all_slots").set_value(True).run()
+        self.assert_app(app)
+        all_periods = self.seat_schedule(app)
+        self.assertEqual(set(all_periods.value["コマ"]), {"1", "2"})
+        second = all_periods.value.loc[all_periods.value["コマ"].eq("2")]
+        self.assertEqual(set(second["状態"]), {"予定あり", "キャンセル済み（予定から除外）", "座席登録のみ", "使用予定"})
+        self.assertEqual(second.loc[second["状態"].eq("座席登録のみ"), ["席", "生徒"]].values.tolist(),
+                         [["席3", same_name]])
+        self.assertEqual(second.loc[second["生徒"].eq("復活（架空）"), ["席", "状態"]].values.tolist(),
+                         [["席5", "予定あり"]])
+        self.assertNotIn("__RESERVED__", second["生徒"].tolist())
+        self.assertIn("text-decoration: line-through", all_periods.proto.arrow_data.styler.styles)
+        self.assertEqual([item.value for item in app.warning if "未配置" in item.value], warning)
+
+        app.selectbox(key="seat_display_slot").set_value("2").run()
+        self.assert_app(app)
+        self.assertEqual(set(self.seat_schedule(app).value["コマ"]), {"1", "2"})
+        app.toggle(key="seat_schedule_all_slots").set_value(False).run()
+        self.assert_app(app)
+        self.assertEqual(set(self.seat_schedule(app).value["コマ"]), {"2"})
+        self.assertEqual(self.fixture.snapshot(*before), before)
+
+        app.button(key=f"auto_assign_default_seats_{self.day}").click().run()
+        self.assert_app(app)
+        self.assertEqual(app.selectbox(key=f"seat_grid_{self.day}_1_1").value, "002")
+        self.assertEqual(app.selectbox(key=f"seat_grid_{self.day}_2_4").value, "003")
+        self.assertNotEqual(app.selectbox(key=f"seat_grid_{self.day}_2_5").value, "004")
+        self.assertEqual(self.fixture.snapshot(*before), before)
 
     def test_prefill_multi_slot_and_omitted_seat_then_reflect_in_seat_grid_and_clear_on_absence(self):
         self.plans(("002", "1"), ("002", "2"), ("002", "3"), ("2", "1"))

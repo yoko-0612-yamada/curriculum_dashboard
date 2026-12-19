@@ -7272,184 +7272,6 @@ def render_integrated_seat_view(monthly_schedule):
 
     st.divider()
 
-    # d208: 上の「今日の座席配置」でも、表示中コマの予定生徒を確認できるようにする。
-    # 補助登録の候補だけでなく、今日の予定 / 月スケジュール / 例外追加を同じ共通ロジックで表示する。
-    seat_plan_today_for_display = build_daily_plan_for_date(
-        dt.date.today(),
-        students_enrollment_source,
-        student_schedule,
-        monthly_schedule,
-        schedule_overrides,
-        timeslots,
-        include_inactive=False,
-        apply_enrollment_dates=True,
-    )
-    seat_plan_today_for_display = filter_student_ids(seat_plan_today_for_display, _seat_page_active_ids)
-
-    display_slot_norm = normalize_slot(seat_slot_sel)
-    display_rows = []
-
-    if not seat_plan_today_for_display.empty:
-        _display_plan = seat_plan_today_for_display.copy()
-        for _c in ["student_id", "slot", "session_type"]:
-            if _c not in _display_plan.columns:
-                _display_plan[_c] = ""
-            _display_plan[_c] = _display_plan[_c].fillna("").astype(str).str.strip()
-        _display_plan["slot"] = _display_plan["slot"].map(normalize_slot)
-        _display_plan = _display_plan[_display_plan["slot"] == display_slot_norm].copy()
-
-        for _, _r in _display_plan.iterrows():
-            _sid = str(_r.get("student_id", "")).strip()
-            if not _sid:
-                continue
-            _seat_no = ""
-            for _s_no, _s_sid in seat_map.items():
-                if str(_s_sid).strip() == _sid:
-                    _seat_no = _s_no
-                    break
-
-            display_rows.append({
-                "席": f"席{_seat_no}" if _seat_no else "⚠ 未配置",
-                "生徒": student_name_map.get(_sid, _sid),
-                "種別": str(_r.get("session_type", "")).strip(),
-                "状態": "予定あり",
-                "_seat_num": pd.to_numeric(_seat_no, errors="coerce"),
-            })
-
-    # d209: 共通ロジックに入らなかった月スケジュール/例外追加も、
-    # 表示中コマでは「予定ソース確認」として見えるようにする。
-    # これで「カレンダーにはいるのに座席リストに出ない」原因を画面上で追いやすくする。
-    top_cancel_keys = set()
-    if not schedule_overrides.empty:
-        _ov_cancel = schedule_overrides.copy()
-        for _c in ["date", "student_id", "slot", "action"]:
-            if _c not in _ov_cancel.columns:
-                _ov_cancel[_c] = ""
-            _ov_cancel[_c] = _ov_cancel[_c].fillna("").astype(str).str.strip()
-        _ov_cancel["slot"] = _ov_cancel["slot"].map(normalize_slot)
-        _ov_cancel["action_norm"] = _ov_cancel["action"].map(normalize_action_value)
-        top_cancel_keys = set(
-            zip(
-                _ov_cancel.loc[
-                    (_ov_cancel["date"] == today) & (_ov_cancel["action_norm"] == "キャンセル"),
-                    "student_id",
-                ].astype(str).str.strip(),
-                _ov_cancel.loc[
-                    (_ov_cancel["date"] == today) & (_ov_cancel["action_norm"] == "キャンセル"),
-                    "slot",
-                ].astype(str).str.strip(),
-            )
-        )
-
-    top_existing_keys = set()
-    for _r in display_rows:
-        _name = str(_r.get("生徒", "")).strip()
-        for _sid0, _name0 in student_name_map.items():
-            if str(_name0).strip() == _name:
-                top_existing_keys.add((str(_sid0).strip(), display_slot_norm))
-
-    def _append_top_candidate(_sid, _slot, _stype, _status):
-        _sid = str(_sid).strip()
-        _slot = normalize_slot(_slot)
-        if not _sid or _slot != display_slot_norm or _sid not in _seat_page_active_ids:
-            return
-        _key = (_sid, _slot)
-        if _key in top_existing_keys:
-            return
-        _seat_no = ""
-        for _s_no, _s_sid in seat_map.items():
-            if str(_s_sid).strip() == _sid:
-                _seat_no = _s_no
-                break
-        if _key in top_cancel_keys:
-            _status = "キャンセル済み（予定から除外）"
-        display_rows.append({
-            "席": f"席{_seat_no}" if _seat_no else "⚠ 未配置",
-            "生徒": student_name_map.get(_sid, _sid),
-            "種別": str(_stype).strip(),
-            "状態": _status,
-            "_seat_num": pd.to_numeric(_seat_no, errors="coerce"),
-        })
-        top_existing_keys.add(_key)
-
-    if not monthly_schedule.empty:
-        _ms_top = monthly_schedule.copy()
-        for _c in ["date", "student_id", "slot", "session_type"]:
-            if _c not in _ms_top.columns:
-                _ms_top[_c] = ""
-            _ms_top[_c] = _ms_top[_c].fillna("").astype(str).str.strip()
-        _ms_top["slot"] = _ms_top["slot"].map(normalize_slot)
-        _ms_top = _ms_top[(_ms_top["date"] == today) & (_ms_top["slot"] == display_slot_norm)].copy()
-        for _, _r in _ms_top.iterrows():
-            _append_top_candidate(_r.get("student_id", ""), _r.get("slot", ""), _r.get("session_type", ""), "月スケジュール確認")
-
-    if not schedule_overrides.empty:
-        _ov_top = schedule_overrides.copy()
-        for _c in ["date", "student_id", "slot", "action", "session_type"]:
-            if _c not in _ov_top.columns:
-                _ov_top[_c] = ""
-            _ov_top[_c] = _ov_top[_c].fillna("").astype(str).str.strip()
-        _ov_top["slot"] = _ov_top["slot"].map(normalize_slot)
-        _ov_top["action_norm"] = _ov_top["action"].map(normalize_action_value)
-        _ov_top = _ov_top[
-            (_ov_top["date"] == today)
-            & (_ov_top["slot"] == display_slot_norm)
-            & (_ov_top["action_norm"].isin(["追加", "時間変更", "キャンセル"]))
-        ].copy()
-        for _, _r in _ov_top.iterrows():
-            _status = "例外追加/変更確認"
-            if str(_r.get("action_norm", "")).strip() == "キャンセル":
-                _status = "キャンセル済み（予定から除外）"
-            _append_top_candidate(_r.get("student_id", ""), _r.get("slot", ""), _r.get("session_type", ""), _status)
-
-    # 座席だけ登録されていて、今日の予定側にいない生徒も表示する。
-    # 予定連携の漏れや、古い座席登録の残りを見つけやすくするため。
-    planned_names = {str(r.get("生徒", "")).strip() for r in display_rows}
-    for _seat_no, _sid in seat_map.items():
-        _name = student_name_map.get(str(_sid).strip(), str(_sid).strip())
-        if _name and _name not in planned_names:
-            display_rows.append({
-                "席": f"席{_seat_no}",
-                "生徒": _name,
-                "種別": "",
-                "状態": "座席登録のみ",
-                "_seat_num": pd.to_numeric(_seat_no, errors="coerce"),
-            })
-
-    st.markdown("#### 表示中コマの予定と座席")
-    if display_rows:
-        _display_df = pd.DataFrame(display_rows)
-        _display_df = _display_df.sort_values(by=["_seat_num", "生徒"], na_position="last")
-        _show_cols = ["席", "生徒", "種別", "状態"]
-
-        def _highlight_top_seat_status(row):
-            _seat = str(row.get("席", "")).strip()
-            _status = str(row.get("状態", "")).strip()
-            if _seat == "⚠ 未配置":
-                return ["background-color: #ffe5e5; color: #8a1f1f; font-weight: 700"] * len(row)
-            if _status == "座席登録のみ":
-                return ["background-color: #fff7d6; color: #7a5200; font-weight: 700"] * len(row)
-            if "確認" in _status:
-                return ["background-color: #fff7d6; color: #7a5200; font-weight: 700"] * len(row)
-            if "キャンセル済み" in _status:
-                return ["background-color: #eeeeee; color: #666666; text-decoration: line-through"] * len(row)
-            return [""] * len(row)
-
-        st.dataframe(
-            _display_df[_show_cols].style.apply(_highlight_top_seat_status, axis=1),
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.info("このコマの予定はありません。")
-
-    st.divider()
-    # =====================================================
-    # 📋 今日の予定（座席登録用ミニ一覧）
-    # ※座席画面内で、student_schedule + schedule_overrides から作る
-    # =====================================================
-    st.markdown("### 📋 今日の予定（座席確認）")
-
     seat_today_rows = []
     today_str = str(today)
     today_wd = ["月", "火", "水", "木", "金", "土", "日"][dt.date.today().weekday()]
@@ -7502,10 +7324,12 @@ def render_integrated_seat_view(monthly_schedule):
         include_inactive=False,
         apply_enrollment_dates=True,
     )
-    seat_plan_today = filter_student_ids(seat_plan_today, _seat_page_active_ids)
+    seat_plan_today = filter_student_ids(seat_plan_today, _seat_page_active_ids).reset_index(drop=True)
+    active_plan_indices = set(_active_plan_rows(seat_plan_today).index)
+    display_cancelled_keys = set()
 
     if not seat_plan_today.empty:
-        for _, r in seat_plan_today.iterrows():
+        for plan_index, r in seat_plan_today.iterrows():
             sid = str(r.get("student_id", "")).strip()
             slot = normalize_slot(r.get("slot", ""))
             if not sid or not slot:
@@ -7513,6 +7337,9 @@ def render_integrated_seat_view(monthly_schedule):
 
             if sid not in active_student_ids_for_seat:
                 continue
+
+            if plan_index not in active_plan_indices:
+                display_cancelled_keys.add((sid, slot))
 
             start = str(r.get("start", "") or "").strip()
             end = str(r.get("end", "") or "").strip()
@@ -7623,6 +7450,7 @@ def render_integrated_seat_view(monthly_schedule):
 
     # 座席登録済みマップ
     seat_map_for_today = {}
+    saved_seat_rows = []
     if not seat_assignments.empty:
         seat_for_today = seat_assignments.copy()
 
@@ -7643,6 +7471,7 @@ def render_integrated_seat_view(monthly_schedule):
             seat_no = str(r.get("seat_no", "")).strip()
             if sid and slot and seat_no:
                 seat_map_for_today[(sid, slot)] = f"席{seat_no}"
+                saved_seat_rows.append((sid, slot, seat_no))
 
 
     # 表示用
@@ -7719,41 +7548,70 @@ def render_integrated_seat_view(monthly_schedule):
             student_name = str(r.get("生徒", "")).strip() or str(r.get("student_id", "")).strip()
             missing_assignments.append(f"- {slot}コマ：{student_name}")
 
-    if seat_today_rows:
-        seat_today_df = pd.DataFrame(seat_today_rows)
-        seat_today_df = seat_today_df.sort_values(
-            by=["_slot_num", "生徒"],
-            na_position="last"
+    st.markdown("### 📋 今日の予定と座席")
+    show_all_slots = st.toggle(
+        "全コマを表示",
+        key="seat_schedule_all_slots",
+        help="オフのときは、上の座席図で選んだコマの予定と座席を表示します。",
+    )
+    display_slot = normalize_slot(seat_slot_sel)
+    schedule_display = []
+    for row in seat_today_rows:
+        if show_all_slots or row["コマ"] == display_slot:
+            display_row = dict(row)
+            # 座席予約連携が返す取消線用の行も、表では取消として表示する。
+            if (row["student_id"], row["コマ"]) in display_cancelled_keys:
+                display_row.update({"席": "キャンセル済み", "状態": "キャンセル済み（予定から除外）"})
+            schedule_display.append(display_row)
+
+    # 確認用の行だけに追加する。未配置の警告や自動配置には全コマの予定を使う。
+    for sid, slot, seat_no in saved_seat_rows:
+        if not show_all_slots and slot != display_slot:
+            continue
+        if (sid, slot) in existing_seat_today_keys:
+            continue
+        reserved = sid == "__RESERVED__"
+        if sid not in _seat_page_active_ids and not reserved:
+            continue
+        start, end = slot_time_map.get(slot, ("", ""))
+        schedule_display.append({
+            "student_id": sid,
+            "コマ": slot,
+            "_slot_num": pd.to_numeric(slot, errors="coerce"),
+            "start": start,
+            "end": end,
+            "席": f"席{seat_no}",
+            "生徒": "" if reserved else student_name_map.get(sid, sid),
+            "種別": "",
+            "状態": "使用予定" if reserved else "座席登録のみ",
+        })
+
+    if schedule_display:
+        display_df = pd.DataFrame(schedule_display).sort_values(
+            by=["_slot_num", "生徒", "student_id"], na_position="last",
         )
+        display_df = display_df[["コマ", "start", "end", "席", "生徒", "種別", "状態"]]
 
-
-        show_cols = ["コマ", "start", "end", "席", "生徒", "種別", "状態"]
-        show_cols = [c for c in show_cols if c in seat_today_df.columns]
-
-
-        seat_today_display = seat_today_df[show_cols].copy()
-
-
-        def highlight_missing_seat(row):
+        def highlight_seat_schedule_status(row):
             seat_value = str(row.get("席", "")).strip()
             status_value = str(row.get("状態", "")).strip()
             if "キャンセル済み" in status_value:
                 return ["background-color: #eeeeee; color: #666666; text-decoration: line-through"] * len(row)
             if seat_value == "⚠ 未配置":
                 return ["background-color: #ffe5e5; color: #8a1f1f; font-weight: 700"] * len(row)
-            if "確認" in status_value:
+            if status_value == "座席登録のみ" or "確認" in status_value:
                 return ["background-color: #fff7d6; color: #7a5200; font-weight: 700"] * len(row)
             return [""] * len(row)
 
 
         st.dataframe(
-            seat_today_display.style.apply(highlight_missing_seat, axis=1),
+            display_df.style.apply(highlight_seat_schedule_status, axis=1),
             use_container_width=True,
             hide_index=True,
         )
 
     else:
-        st.info("今日の予定はありません")
+        st.info("今日の予定・座席はありません。" if show_all_slots else "このコマの予定・座席はありません。")
 
 
     with st.expander("⚙️ 基本席の登録・修正・削除", expanded=False):
