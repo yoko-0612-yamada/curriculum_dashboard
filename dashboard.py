@@ -2672,12 +2672,13 @@ def require_unique_schedule_slot(day, sid, slot, students_df, weekly_df, monthly
 
 
 def schedule_duplicate_rows(day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
-                            *, resolved_overrides_df=None):
+                            *, resolved_overrides_df=None, prepared_calendar_day=None):
     """既存データは変更せず、有効な重複を警告用に検出する。"""
     plan = _active_plan_rows(build_daily_plan_for_date(
         day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
         include_inactive=True, preserve_conflicts=True,
         resolved_overrides_df=resolved_overrides_df,
+        prepared_calendar_day=prepared_calendar_day,
     ))
     return plan[plan.duplicated(["student_id", "date", "slot"], keep=False)].copy()
 
@@ -3743,6 +3744,65 @@ def format_override_action(action):
     return normalize_action_value(action)
 
 
+def _normalize_daily_monthly_rows(monthly_schedule_df):
+    monthly = monthly_schedule_df.copy() if monthly_schedule_df is not None else pd.DataFrame()
+    for c in MONTHLY_SCHEDULE_COLS:
+        if c not in monthly.columns:
+            monthly[c] = ""
+        monthly[c] = monthly[c].fillna("").astype(str).str.strip()
+
+    if not monthly.empty:
+        dates = monthly["date"]
+        monthly["date"] = pd.to_datetime(dates, errors="coerce").dt.strftime("%Y-%m-%d").fillna(dates)
+    return monthly
+
+
+def _normalize_daily_override_rows(resolved):
+    overrides = resolved.copy()
+    columns = ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]
+    if overrides.empty:
+        return pd.DataFrame(columns=[*columns, "action_norm"])
+
+    for c in columns:
+        if c not in overrides.columns:
+            overrides[c] = ""
+        overrides[c] = overrides[c].fillna("").astype(str).str.strip()
+
+    dates = overrides["date"]
+    overrides["date"] = pd.to_datetime(dates, errors="coerce").dt.strftime("%Y-%m-%d").fillna(dates)
+    overrides["slot"] = overrides["slot"].map(normalize_slot)
+    overrides["action_norm"] = overrides["action"].map(normalize_action_value)
+    return overrides
+
+
+def prepare_monthly_calendar_days(month_start, month_end, monthly_schedule_df,
+                                  resolved_overrides_df, confirmation):
+    """カレンダーの再表示内で、表示と重複警告に渡す日別の入力を用意する。"""
+    monthly = _normalize_daily_monthly_rows(monthly_schedule_df)
+    overrides = _normalize_daily_override_rows(resolved_overrides_df)
+    monthly_by_date = dict(iter(monthly.groupby("date", sort=False)))
+    overrides_by_date = dict(iter(overrides.groupby("date", sort=False)))
+
+    # 連携の取消線は、既存の処理どおり元の日付文字列で探す。
+    history_dates = resolved_overrides_df.get("date", pd.Series("", index=resolved_overrides_df.index))
+    history_dates = history_dates.fillna("").astype(str).str.strip()
+    history_by_date = dict(iter(resolved_overrides_df.groupby(history_dates, sort=False)))
+    empty_monthly = monthly.iloc[:0]
+    empty_overrides = overrides.iloc[:0]
+    empty_history = resolved_overrides_df.iloc[:0]
+    confirmed_months = set(confirmation["confirmed_months"])
+    confirmed_dates = set(confirmation["confirmed_dates"])
+    return {
+        day: {
+            "monthly": monthly_by_date.get(day, empty_monthly),
+            "overrides": overrides_by_date.get(day, empty_overrides),
+            "history": history_by_date.get(day, empty_history),
+            "confirmed": day[:7] in confirmed_months or day in confirmed_dates,
+        }
+        for day in pd.date_range(month_start, month_end).strftime("%Y-%m-%d")
+    }
+
+
 def build_daily_plan_for_date(
     target_date,
     students_df: pd.DataFrame,
@@ -3755,6 +3815,7 @@ def build_daily_plan_for_date(
     apply_enrollment_dates: bool = False,
     preserve_conflicts: bool = False,
     resolved_overrides_df: pd.DataFrame | None = None,
+    prepared_calendar_day: dict | None = None,
 ) -> pd.DataFrame:
     """
     date × student_id × slot の予定を1か所で作る共通関数。
@@ -3770,6 +3831,7 @@ def build_daily_plan_for_date(
 
     resolved_overrides_df は同じ履歴から今回の画面再構築中に解決した結果。
     履歴を追加・変更した場合は渡さず再解決する。渡された結果は変更しない。
+    prepared_calendar_day はカレンダー内の同じ日付の描画・警告専用。
     """
     weekday_map_local = ["月", "火", "水", "木", "金", "土", "日"]
 
@@ -3827,23 +3889,17 @@ def build_daily_plan_for_date(
         ts = ts.drop_duplicates(subset=["weekday", "slot"], keep="first")
 
     # まず月スケジュールを確認
-    monthly = monthly_schedule_df.copy() if monthly_schedule_df is not None else pd.DataFrame()
-    for c in ["date", "student_id", "slot", "session_type", "reason", "note", "source"]:
-        if c not in monthly.columns:
-            monthly[c] = ""
-        monthly[c] = monthly[c].fillna("").astype(str).str.strip()
-
-    if not monthly.empty:
-        _monthly_date_raw = monthly["date"].fillna("").astype(str).str.strip()
-        _monthly_date_norm = pd.to_datetime(_monthly_date_raw, errors="coerce").dt.strftime("%Y-%m-%d")
-        monthly["date"] = _monthly_date_norm.fillna(_monthly_date_raw)
-
-    monthly_day = monthly[monthly["date"] == target_str].copy()
-    confirmation = load_monthly_schedule_confirmation()
-    monthly_confirmed = (
-        target_str[:7] in confirmation["confirmed_months"]
-        or target_str in confirmation["confirmed_dates"]
-    )
+    if prepared_calendar_day is None:
+        monthly = _normalize_daily_monthly_rows(monthly_schedule_df)
+        monthly_day = monthly[monthly["date"] == target_str].copy()
+        confirmation = load_monthly_schedule_confirmation()
+        monthly_confirmed = (
+            target_str[:7] in confirmation["confirmed_months"]
+            or target_str in confirmation["confirmed_dates"]
+        )
+    else:
+        monthly_day = prepared_calendar_day["monthly"]
+        monthly_confirmed = prepared_calendar_day["confirmed"]
 
     if not monthly_day.empty or monthly_confirmed:
         plan = monthly_day.copy()
@@ -3893,23 +3949,14 @@ def build_daily_plan_for_date(
         plan = pd.DataFrame(columns=["date", "student_id", "weekday", "slot", "session_type", "display_name", "grade", "number_of_times", "join_date", "start", "end", "note"])
 
     # 日付例外を重ねる
-    resolved = (resolve_schedule_override_history(schedule_overrides_df)
-                if resolved_overrides_df is None else resolved_overrides_df)
-    ov = resolved.copy()
-    for c in ["student_id", "date", "slot", "action", "start", "end", "session_type", "note"]:
-        if c not in ov.columns:
-            ov[c] = ""
-        ov[c] = ov[c].fillna("").astype(str).str.strip()
-
-    if not ov.empty:
-        _ov_date_raw = ov["date"].fillna("").astype(str).str.strip()
-        _ov_date_norm = pd.to_datetime(_ov_date_raw, errors="coerce").dt.strftime("%Y-%m-%d")
-        ov["date"] = _ov_date_norm.fillna(_ov_date_raw)
-        ov["slot"] = ov["slot"].map(normalize_slot)
-        ov["action_norm"] = ov["action"].map(normalize_action_value)
+    if prepared_calendar_day is None:
+        resolved = (resolve_schedule_override_history(schedule_overrides_df)
+                    if resolved_overrides_df is None else resolved_overrides_df)
+        ov = _normalize_daily_override_rows(resolved)
         ov_day = ov[ov["date"] == target_str].copy()
     else:
-        ov_day = pd.DataFrame(columns=["student_id", "date", "slot", "action", "start", "end", "session_type", "note", "action_norm"])
+        resolved = prepared_calendar_day["history"]
+        ov_day = prepared_calendar_day["overrides"]
 
     if not ov_day.empty:
         # 追加・時間変更を先に反映し、最後にキャンセルを勝たせる。
@@ -22859,6 +22906,9 @@ elif page == "管理（入力）":
                         )
                         _override_index_map[_key] = _idx
 
+                _prepared_calendar_days = prepare_monthly_calendar_days(
+                    month_start, month_end, monthly_schedule, _calendar_resolved_overrides, confirmation,
+                )
                 _calendar_rows = []
                 for _day_ts in pd.date_range(month_start, month_end, freq="D"):
                     _day = _day_ts.date()
@@ -22870,7 +22920,7 @@ elif page == "管理（入力）":
                         schedule_overrides,
                         timeslots,
                         include_inactive=True,
-                        resolved_overrides_df=_calendar_resolved_overrides,
+                        prepared_calendar_day=_prepared_calendar_days[_day.isoformat()],
                     )
                     if _plan is None or _plan.empty:
                         continue
@@ -23509,7 +23559,7 @@ elif page == "管理（入力）":
                     _duplicates = schedule_duplicate_rows(
                         _check_day.date(), students, pd.DataFrame(), monthly_schedule,
                         schedule_overrides, timeslots,
-                        resolved_overrides_df=_calendar_resolved_overrides,
+                        prepared_calendar_day=_prepared_calendar_days[_check_day.date().isoformat()],
                     )
                     if not _duplicates.empty:
                         duplicate_days.extend(

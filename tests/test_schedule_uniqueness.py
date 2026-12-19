@@ -108,6 +108,15 @@ class CalendarUniquenessUiTests(unittest.TestCase):
         self.assertEqual(len(at.session_state['monthly_schedule_edit_df']),2)
         self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),before)
 
+        # A new render must use the current draft rather than the saved dates or an old grouping.
+        draft = at.session_state['monthly_schedule_edit_df'].copy()
+        at.session_state['monthly_schedule_edit_dirty'] = True
+        at.session_state['monthly_schedule_edit_df'] = draft.iloc[:1].copy()
+        at.run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        self.assertFalse(any('重複予定あり' in warning.value for warning in at.warning))
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
     def test_calendar_existing_type_edit_and_move_conflict(self):
         f,at=self.fixture(edit=True)
         source=f.app.read_text()

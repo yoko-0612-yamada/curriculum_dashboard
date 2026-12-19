@@ -1,4 +1,7 @@
 """Cancellation history must not suppress a later replacement."""
+import datetime as dt
+import json
+
 import pandas as pd
 from .support import RegressionCase, Stopped
 
@@ -49,6 +52,78 @@ class OverrideResolutionTests(RegressionCase):
         ov=self.history(['キャンセル','追加'])
         corrected=ov.drop(index=1)
         self.assertTrue(self.call('_active_plan_rows',self.plan(corrected)).empty)
+
+    def test_prepared_calendar_days_keep_display_and_duplicate_results(self):
+        first, second, confirmed_empty, unconfirmed = (
+            '2026-12-06', '2026-12-13', '2026-12-20', '2026-12-27',
+        )
+        students = self.students.replace({'A': '002', 'B': '2'})
+        month = pd.DataFrame([
+            ('002', first, '01', '授業'),
+            ('002', first, '1.0', '自習'),
+            ('2', first, '1', '授業'),
+            ('002', second, '1', '自習'),
+            ('2', '2027-01-03', '3', '授業'),
+        ], columns=['student_id', 'date', 'slot', 'session_type'])
+        overrides = pd.DataFrame([
+            ('002', first, '2', '追加', '授業', '座席予約連携 R1 / 追加'),
+            ('002', first, '2', 'キャンセル', '授業', '座席予約連携 R1 / 元予定取消'),
+            ('002', second, '1', 'キャンセル', '自習', '手動取消'),
+            ('002', second, '1', '追加', '授業', '月カレンダー手動振替 / 振替追加'),
+            ('2', second, '3', '追加', '授業', '座席予約連携 R2 / 追加'),
+            ('2', second, '3', '時間変更', '自習', '座席予約連携 R2 / 種別変更 / 自習'),
+            ('2', '2027-01-03', '3', 'キャンセル', '授業', '別月の取消'),
+        ], columns=['student_id', 'date', 'slot', 'action', 'session_type', 'note'],
+           index=[22, 4, 98, 16, 1, 70, 35])
+        weekly = pd.DataFrame([
+            dict(student_id='002', weekday='日', slot='7', session_type='授業'),
+        ])
+        self.ns['MONTHLY_SCHEDULE_CONFIRMATION_JSON'].write_text(json.dumps({
+            'version': 1, 'confirmed_months': [], 'confirmed_dates': [confirmed_empty],
+        }), encoding='utf-8')
+        confirmation = self.call('load_monthly_schedule_confirmation')
+
+        for slash_dates in (False, True):
+            dates = '/' if slash_dates else '-'
+            monthly = month.assign(date=month['date'].str.replace('-', dates, regex=False))
+            history = overrides.assign(date=overrides['date'].str.replace('-', dates, regex=False))
+            resolved = self.call('resolve_schedule_override_history', history)
+            monthly_before = monthly.copy(deep=True)
+            resolved_before = resolved.copy(deep=True)
+            prepared = self.call(
+                'prepare_monthly_calendar_days', dt.date(2026, 12, 1), dt.date(2026, 12, 31),
+                monthly, resolved, confirmation,
+            )
+            for day in (first, second, confirmed_empty, unconfirmed):
+                with self.subTest(day=day, slash_dates=slash_dates):
+                    args = (day, students, weekly, monthly, history, self.empty)
+                    kwargs = dict(resolved_overrides_df=resolved)
+                    shared = dict(kwargs, prepared_calendar_day=prepared[day])
+                    display = self.call('build_daily_plan_for_date', *args, include_inactive=True, **shared)
+                    warnings = self.call('schedule_duplicate_rows', *args, **shared)
+                    pd.testing.assert_frame_equal(
+                        display, self.call('build_daily_plan_for_date', *args, include_inactive=True, **kwargs),
+                    )
+                    pd.testing.assert_frame_equal(
+                        warnings, self.call('schedule_duplicate_rows', *args, **kwargs),
+                    )
+                    active = self.call('_active_plan_rows', display)
+                    if day == first:
+                        self.assertEqual(len(active), 2)
+                        self.assertEqual(warnings['student_id'].tolist(), ['002', '002'])
+                        if not slash_dates:
+                            self.assertIn('キャンセル', display['override_status'].tolist())
+                    elif day == second:
+                        self.assertTrue(warnings.empty)
+                        self.assertEqual(set(zip(active['student_id'], active['session_type'])),
+                                         {('002', '授業'), ('2', '自習')})
+                    elif day == confirmed_empty:
+                        self.assertTrue(display.empty)
+                        self.assertTrue(warnings.empty)
+                    elif day == unconfirmed:
+                        self.assertEqual(active['slot'].tolist(), ['7'])
+            pd.testing.assert_frame_equal(monthly, monthly_before)
+            pd.testing.assert_frame_equal(resolved, resolved_before)
 
 from . import test_student_calendar_list as calendar_fixture
 import unittest
