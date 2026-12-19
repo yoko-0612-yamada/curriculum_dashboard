@@ -99,6 +99,24 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assertEqual(button.label, '予定のない日も含めて、この月を確定する')
         self.assertEqual(button.disabled, disabled)
 
+    def set_adjacent_comparison(self, at, visible):
+        at.toggle(key='monthly_cross_count_open_2026_10').set_value(visible).run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+
+    def observe_adjacent_count_calls(self, f):
+        # Instrument the fixture copy only. Hiding the dataframe would not prove the work was skipped.
+        anchor = 'def monthly_count_data('
+        source = f.app.read_text(encoding='utf-8')
+        self.assertEqual(source.count(anchor), 1)
+        f.app.write_text(source.replace(anchor, (
+            'st.session_state.setdefault("test_adjacent_count_calls", [])\n'
+            '_original_monthly_count_plan = monthly_count_plan\n'
+            'def monthly_count_plan(year, month, *args, **kwargs):\n'
+            '    st.session_state["test_adjacent_count_calls"].append((int(year), int(month)))\n'
+            '    return _original_monthly_count_plan(year, month, *args, **kwargs)\n\n\n'
+            + anchor
+        )), encoding='utf-8')
+
     def test_empty_month_confirmation_waits_for_batch_save(self):
         f = self.fixture()
         f.write('student_schedule.csv', [
@@ -177,20 +195,42 @@ class MonthlyCountUiTests(unittest.TestCase):
 
     def test_main_cross_and_generation_share_counts_and_targets(self):
         f=self.fixture()
+        self.observe_adjacent_count_calls(f)
         f.write('students.csv',[dict(student_id=sid,display_name=sid,is_active=flag,join_date=start,leave_date=end,number_of_times='4')
             for sid,flag,start,end in [('JOIN','true','2026-10-15',''),('LEAVE','true','','2026-10-20'),
                                      ('OFF','false','2026-01-01','2026-10-31'),('ENDED','true','','2026-09-30'),('ZERO','true','','')]])
-        f.write('monthly_schedule.csv',[dict(student_id=sid,date=f'2026-10-{day}',slot='1',session_type='授業',reason='通常')
-            for sid in ['JOIN','LEAVE','OFF','ENDED'] for day in ['10','15','20','21']])
+        rows = [dict(student_id=sid, date=f'2026-10-{day}', slot='1', session_type='授業', reason='通常')
+                for sid in ['JOIN','LEAVE','OFF','ENDED'] for day in ['10','15','20','21']]
+        rows.extend([
+            dict(rows[1]),  # An existing duplicate still triggers a warning and counts once.
+            dict(rows[0], student_id='ZERO', date='2026-09-10'),
+            dict(rows[0], student_id='ZERO', date='2026-11-10'),
+        ])
+        f.write('monthly_schedule.csv', rows)
         f.write('student_schedule.csv',[dict(student_id='OFF',weekday='水',slot='1',session_type='授業',week_pattern='毎週')])
         before={p:(p.read_bytes(),p.stat().st_mtime_ns) for p in f.data.glob('*.csv')}
         at=self.launch(f)
         table=next(d.value for d in at.dataframe if '予定授業回数' in d.value.columns).set_index('生徒')
+        self.assertFalse(at.toggle(key='monthly_cross_count_open_2026_10').value)
+        self.assertTrue(any('重複予定あり' in warning.value for warning in at.warning))
+        self.assertFalse(any('今月(10月)' in item.value.columns for item in at.dataframe))
+        self.assertEqual(at.session_state['test_adjacent_count_calls'], [])
+        self.set_adjacent_comparison(at, True)
+        self.assertEqual(at.session_state['test_adjacent_count_calls'], [(2026, 9), (2026, 11)])
         cross=next(d.value for d in at.dataframe if '今月(10月)' in d.value.columns).set_index('生徒')
         for sid,count in [('JOIN',3),('LEAVE',3),('OFF',4),('ENDED',0),('ZERO',0)]:
             self.assertEqual(table.loc[sid,'予定授業回数'],count)
             self.assertTrue(cross.loc[sid,'今月(10月)'].startswith(f'{count}/4 '))
         self.assertEqual(table.loc['JOIN','月回数'],'4')
+        self.assertTrue(cross.loc['ZERO', '前月(9月)'].startswith('1/4 '))
+        self.assertTrue(cross.loc['ZERO', '来月(11月)'].startswith('1/4 '))
+        self.set_adjacent_comparison(at, False)
+        self.assertFalse(any('今月(10月)' in item.value.columns for item in at.dataframe))
+        self.assertEqual(at.session_state['test_adjacent_count_calls'], [(2026, 9), (2026, 11)])
+        self.set_adjacent_comparison(at, True)
+        self.assertFalse(at.checkbox(key='monthly_cross_count_only_issue_2026_10').value)
+        restored_cross = next(d.value for d in at.dataframe if '今月(10月)' in d.value.columns).set_index('生徒')
+        pd.testing.assert_frame_equal(restored_cross, cross)
         at=self.launch(f,'⚙ 生成')
         preview=next(d.value for d in at.dataframe if '予定回数' in d.value.columns).set_index('生徒')
         self.assertEqual(preview.loc['OFF','月回数'],'4')
@@ -212,6 +252,7 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assertEqual(table.loc['退会済み','授業実績回数'],2)
         self.assertEqual(table.loc['退会済み','予定授業回数'],0)
         self.assertEqual(table.loc['MISSING | （マスタ未登録）','授業実績回数'],1)
+        self.set_adjacent_comparison(at, True)
         cross=next(d.value for d in at.dataframe if '今月(10月)' in d.value.columns).set_index('生徒')
         self.assertTrue(cross.loc['退会済み','前月(9月)'].startswith('1/4 '))
         self.assertIn('確定済み',cross.loc['退会済み','今月(10月)'])
@@ -220,5 +261,6 @@ class MonthlyCountUiTests(unittest.TestCase):
         # With no current-month population at all, adjacent history remains reachable.
         f.write('attendance_log.csv',[])
         at=self.launch(f)
+        self.set_adjacent_comparison(at, True)
         cross=next(d.value for d in at.dataframe if '今月(10月)' in d.value.columns).set_index('生徒')
         self.assertTrue(cross.loc['退会済み','前月(9月)'].startswith('1/4 '))

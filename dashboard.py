@@ -23054,6 +23054,7 @@ elif page == "管理（入力）":
                     try:
                         _current_count_context = _count_context_for_month(target_year, target_month)
                     except ValueError as exc:
+                        _current_count_context = None
                         st.error(f"回数集計はできません。在籍日付を確認してください: {exc}")
                     else:
                         check_month = _current_count_context["effective"]
@@ -23176,7 +23177,7 @@ elif page == "管理（入力）":
                         # 振替・回数外などの回数区分を並べて確認しやすくする。
                         # 例：前月が少ない、今月が多い → 前月振替/今月振替の整合性確認に使う。
                         # =====================================================
-                        with st.expander("↔ 前月・今月・来月の簡易確認", expanded=False):
+                        def _render_month_count_comparison():
                             st.caption("月跨ぎ振替の確認用です。自動精算ではなく、前月・今月・来月の予定回数と差分を並べて確認します。出欠実績ではなく予定表ベースです。")
 
                             def _month_add(_year, _month, _offset):
@@ -23317,14 +23318,14 @@ elif page == "管理（入力）":
                                     only_count_issue_cross = st.checkbox(
                                         "回数ズレがある生徒だけ表示",
                                         value=True,
-                                        key=f"monthly_cross_count_only_issue_{target_year}_{target_month}",
+                                        key=_cross_month_only_issue_key,
                                         help="予定回数ベースで、前月・今月・来月のどこかに少ない／多い／月回数未設定がある生徒だけ表示します。OFFにすると全員を表示します。",
                                     )
                                 with col_cross_filter2:
                                     include_reason_cross = st.checkbox(
                                         "回数区分がある生徒も表示",
                                         value=False,
-                                        key=f"monthly_cross_count_include_reason_{target_year}_{target_month}",
+                                        key=_cross_month_include_reason_key,
                                         help="ONにすると、回数はOKでも前月振替・今月振替・回数外などの回数区分がある生徒も表示します。",
                                     )
 
@@ -23362,6 +23363,20 @@ elif page == "管理（入力）":
                             else:
                                 st.info("前月・今月・来月の比較対象がありません。")
 
+                # 折りたたみ欄は閉じていても実行されるため、比較の計算だけを切り替える。
+                if _current_count_context is not None:
+                    _cross_month_only_issue_key = f"monthly_cross_count_only_issue_{target_year}_{target_month}"
+                    _cross_month_include_reason_key = f"monthly_cross_count_include_reason_{target_year}_{target_month}"
+                    if st.toggle(
+                        "↔ 前月・今月・来月の簡易確認",
+                        key=f"monthly_cross_count_open_{target_year}_{target_month}",
+                    ):
+                        _render_month_count_comparison()
+                    else:
+                        # 比較を閉じている間も、同じ月の絞り込み選択は保持する。
+                        for _filter_key in (_cross_month_only_issue_key, _cross_month_include_reason_key):
+                            if _filter_key in st.session_state:
+                                st.session_state[_filter_key] = st.session_state[_filter_key]
 
 
 
