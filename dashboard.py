@@ -23170,8 +23170,12 @@ elif page == "管理（入力）":
                             if _already_cancel:
                                 continue
 
+                            _cancel_date = pd.to_datetime(_cdate, errors="coerce")
+                            if pd.isna(_cancel_date):
+                                continue
+                            _cancel_day = _cancel_date.date()
                             _base = build_daily_plan_for_date(
-                                _cdate,
+                                _cancel_day,
                                 students,
                                 _empty_weekly_for_calendar,
                                 monthly_schedule,
@@ -23179,6 +23183,7 @@ elif page == "管理（入力）":
                                 timeslots,
                                 include_inactive=True,
                                 prepared_calendar_inputs=_prepared_calendar_inputs,
+                                prepared_base_plan=_prepared_base_plans.get(_cancel_day),
                             )
                             _base_match = pd.DataFrame()
                             if _base is not None and not _base.empty:
@@ -23197,7 +23202,7 @@ elif page == "管理（入力）":
                                 # 「取消」は予定の履歴を残すキャンセル、という役割を分ける。
                                 continue
                             _row["date"] = _cdate
-                            _row["date_dt"] = pd.to_datetime(_cdate, errors="coerce")
+                            _row["date_dt"] = _cancel_date
                             _row["student_id"] = _csid
                             _row["slot"] = _cslot
                             _row["override_status"] = "キャンセル"

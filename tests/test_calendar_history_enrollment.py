@@ -58,3 +58,60 @@ class CalendarHistoryUiTests(unittest.TestCase):
         self.assertFalse(at.exception,[e.message for e in at.exception])
         self.assertTrue(at.get('dialog'))
         self.assertEqual({p:(p.read_bytes(),p.stat().st_mtime_ns) for p in before},before)
+
+    def test_removed_original_does_not_leave_a_cancelled_card_or_hide_other_duplicate(self):
+        from .test_progress_ui import ProgressUiTests
+
+        fixture = ProgressUiTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.write('students.csv', [
+            dict(student_id='002', display_name='取消元の架空生徒', is_active='true'),
+            dict(student_id='2', display_name='別の架空生徒', is_active='true'),
+        ])
+        originals = [
+            dict(student_id='002', date='2026-10-02', slot='1', session_type='授業'),
+            dict(student_id='002', date='2026-10-02', slot='1.0', session_type='自習'),
+        ]
+        other_plans = [
+            dict(student_id='2', date='2026-10-02', slot='1', session_type='授業'),
+            dict(student_id='2', date='2026-10-03', slot='1', session_type='授業'),
+            dict(student_id='2', date='2026-10-03', slot='1.0', session_type='自習'),
+        ]
+        fixture.write('monthly_schedule.csv', originals + other_plans)
+        fixture.write('schedule_overrides.csv', [
+            dict(student_id='002', date='2026/10/02', slot='1', action='キャンセル', note='通常の取消'),
+        ])
+        history = fixture.data / 'schedule_overrides.csv'
+        history_before = (history.read_bytes(), history.stat().st_mtime_ns)
+        app = AppTest.from_file(str(fixture.app), default_timeout=40)
+        app.session_state['auth_ok'] = True
+        app.session_state['page_state'] = '管理（入力）'
+        app.session_state['monthly_schedule_year'] = 2026
+        app.session_state['monthly_schedule_month'] = 10
+        app.session_state['monthly_view_mode_2026_10'] = '📅 編集'
+        app.session_state['monthly_week_open_2026_10_1'] = True
+        app.run()
+        self.assertFalse(app.exception, [error.message for error in app.exception])
+
+        def cards_for(name):
+            return [item.value for item in app.markdown if '<div title=' in item.value and name in item.value]
+
+        def duplicate_warnings():
+            return [warning.value for warning in app.warning if '重複予定あり' in warning.value]
+
+        canceled_cards = cards_for('取消元の架空生徒')
+        self.assertEqual(len(canceled_cards), 1)
+        self.assertIn('line-through', canceled_cards[0])
+        self.assertIn('1コマ｜自習', canceled_cards[0])
+        warnings_before = duplicate_warnings()
+        self.assertEqual(len(warnings_before), 1)
+        self.assertIn('2026-10-03 / 2 / 1コマ', warnings_before[0])
+
+        fixture.write('monthly_schedule.csv', other_plans)
+        app.run()
+        self.assertFalse(app.exception, [error.message for error in app.exception])
+        self.assertEqual(cards_for('取消元の架空生徒'), [])
+        self.assertEqual(len(cards_for('別の架空生徒')), 2)
+        self.assertEqual(duplicate_warnings(), warnings_before)
+        self.assertEqual((history.read_bytes(), history.stat().st_mtime_ns), history_before)
