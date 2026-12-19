@@ -4170,6 +4170,15 @@ def _prepare_daily_override_additions(target_date, ov_day, prepared_inputs, *,
     return change_sids, add_keys, add_view
 
 
+def _filter_daily_plan_by_slot_keys(plan, slot_keys):
+    """照合対象の生徒・コマの組を除き、残る行の順序を保つ。"""
+    student_ids = plan["student_id"].astype(str).str.strip()
+    slots = plan["slot"].map(normalize_slot)
+    keep = [key not in slot_keys for key in zip(student_ids, slots)]
+    # 従来の照合用の列が入力にある場合も、結果には残さない。
+    return plan.iloc[keep].drop(columns=["student_id_key", "slot_key"], errors="ignore")
+
+
 def build_daily_plan_for_date(
     target_date,
     students_df: pd.DataFrame,
@@ -4269,12 +4278,7 @@ def build_daily_plan_for_date(
 
         # 追加・連携の種別変更：同じ student_id × slot だけ置き換える。
         if add_keys and not plan.empty:
-            plan["student_id_key"] = plan["student_id"].astype(str).str.strip()
-            plan["slot_key"] = plan["slot"].map(normalize_slot)
-            plan = plan[
-                ~plan.apply(lambda r: (r.get("student_id_key", ""), r.get("slot_key", "")) in add_keys, axis=1)
-            ].copy()
-            plan = plan.drop(columns=["student_id_key", "slot_key"], errors="ignore")
+            plan = _filter_daily_plan_by_slot_keys(plan, add_keys)
 
         if add_view is not None:
             plan = pd.concat([plan, add_view], ignore_index=True)
@@ -4283,12 +4287,7 @@ def build_daily_plan_for_date(
         cancel_df = ov_day[ov_day["action_norm"] == "キャンセル"].copy()
         if not cancel_df.empty and not plan.empty:
             cancel_keys = set(zip(cancel_df["student_id"].astype(str).str.strip(), cancel_df["slot"].map(normalize_slot)))
-            plan["student_id_key"] = plan["student_id"].astype(str).str.strip()
-            plan["slot_key"] = plan["slot"].map(normalize_slot)
-            plan = plan[
-                ~plan.apply(lambda r: (r.get("student_id_key", ""), r.get("slot_key", "")) in cancel_keys, axis=1)
-            ].copy()
-            plan = plan.drop(columns=["student_id_key", "slot_key"], errors="ignore")
+            plan = _filter_daily_plan_by_slot_keys(plan, cancel_keys)
 
     for c in ["date", "student_id", "weekday", "slot", "session_type", "display_name", "grade", "number_of_times", "join_date", "start", "end", "note"]:
         if c not in plan.columns:

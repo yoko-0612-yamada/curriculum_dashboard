@@ -188,6 +188,35 @@ class OverrideResolutionTests(RegressionCase):
         self.assertEqual(display.loc[display['student_id'].eq('2'), 'slot'].tolist(), ['2'])
         self.assertEqual(warnings[['student_id', 'slot']].values.tolist(), [['002', '2'], ['002', '2']])
 
+    def test_slot_pair_matching_keeps_crossed_pairs_and_applies_cancellation_after_addition(self):
+        day = '2026-12-06'
+        students = self.students.replace({'A': '002', 'B': '2'})
+        monthly = pd.DataFrame([
+            dict(student_id=' 002 ', date=day, slot='01', session_type='授業'),
+            dict(student_id='002', date=day, slot='2.0', session_type='授業'),
+            dict(student_id='002', date=day, slot='2', session_type='自習'),
+            dict(student_id='2', date=day, slot='1', session_type='授業'),
+            dict(student_id='2', date=day, slot='02', session_type='授業'),
+        ], index=[9, 5, 5, 7, 1])
+        overrides = pd.DataFrame([
+            dict(student_id='002', date=day, slot='1.0', session_type='自習',
+                 action='追加', note='月カレンダー手動振替'),
+            dict(student_id='002', date=day, slot='1', session_type='授業', action='キャンセル'),
+            dict(student_id='2', date=day, slot='2.0', session_type='授業', action='キャンセル'),
+        ])
+
+        raw = monthly.assign(student_id_key='旧データ', slot_key='旧データ')
+        raw_before = raw.copy(deep=True)
+        filtered = self.call('_filter_daily_plan_by_slot_keys', raw, {('002', '1'), ('2', '2')})
+        pd.testing.assert_frame_equal(filtered, monthly.iloc[[1, 2, 3]])
+        pd.testing.assert_frame_equal(raw, raw_before)
+
+        args = (day, students, self.empty, monthly, overrides, self.empty)
+        display = self.call('build_daily_plan_for_date', *args, include_inactive=True)
+        warnings = self.call('schedule_duplicate_rows', *args)
+        self.assertEqual(display[['student_id', 'slot']].values.tolist(), [['002', '2'], ['2', '1']])
+        self.assertEqual(warnings[['student_id', 'slot']].values.tolist(), [['002', '2'], ['002', '2']])
+
     def test_shared_daily_base_retains_duplicate_student_master_rows(self):
         day = '2026-12-06'
         students = pd.DataFrame([
