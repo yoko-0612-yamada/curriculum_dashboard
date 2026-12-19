@@ -7091,37 +7091,26 @@ def render_integrated_seat_view(monthly_schedule):
 
     draft_signature_key = f"seat_draft_signature_{today}"
     reset_key = f"seat_draft_reset_{today}"
-    draft_prefixes = {
-        "grid": (f"seat_grid_{today}_",),
-        "single": (f"seat_assign_{today}_", f"seat_note_{today}_"),
-    }
-    signatures = st.session_state.get(draft_signature_key, {}).copy()
-    reset_scope = st.session_state.pop(reset_key, None)
-    draft_keys = {}
-    for scope, prefixes in draft_prefixes.items():
-        keys = [key for key in st.session_state if key.startswith(prefixes)]
-        if scope == reset_scope:
-            for key in keys:
-                st.session_state.pop(key, None)
-            keys = []
-        draft_keys[scope] = keys
-        if not keys or scope not in signatures:
-            signatures[scope] = seat_assignments_signature
-    st.session_state[draft_signature_key] = signatures
-    stale_scopes = {scope for scope in signatures if signatures[scope] != seat_assignments_signature}
-    if stale_scopes:
+    draft_keys = [key for key in st.session_state if key.startswith(f"seat_grid_{today}_")]
+    if st.session_state.pop(reset_key, None) == "grid":
+        for key in draft_keys:
+            st.session_state.pop(key, None)
+        draft_keys = []
+    draft_signature = seat_assignments_signature
+    if draft_keys:
+        draft_signature = st.session_state.get(draft_signature_key, {}).get("grid", draft_signature)
+    st.session_state[draft_signature_key] = {"grid": draft_signature}
+    grid_draft_stale = draft_signature != seat_assignments_signature
+    if grid_draft_stale:
         st.warning("別の画面で座席が更新されました。最新の配置を読み込んでから保存してください。")
         if st.button("座席の最新状態を読み込む", key=f"reload_seat_draft_{today}"):
-            for scope in stale_scopes:
-                for key in draft_keys[scope]:
-                    st.session_state.pop(key, None)
-                signatures.pop(scope, None)
-            st.session_state[draft_signature_key] = signatures
+            for key in draft_keys:
+                st.session_state.pop(key, None)
+            st.session_state.pop(draft_signature_key, None)
             st.rerun()
-    grid_save_blocked = "grid" in stale_scopes or not seat_assignments_readable
-    single_save_blocked = "single" in stale_scopes or not seat_assignments_readable
+    grid_save_blocked = grid_draft_stale or not seat_assignments_readable
 
-    def save_seat_table(proposed, scope):
+    def save_seat_table(proposed):
         try:
             updated = preserve_ineligible_seat_history(
                 seat_assignments, proposed, today, _seat_page_active_ids,
@@ -7136,7 +7125,7 @@ def render_integrated_seat_view(monthly_schedule):
         except OSError:
             st.error("座席の変更を保存できませんでした。最新の配置を確認してください。")
             return False
-        st.session_state[reset_key] = scope
+        st.session_state[reset_key] = "grid"
         return True
 
     seat_slot_label_map = build_slot_label_map(timeslots)
@@ -7454,250 +7443,6 @@ def render_integrated_seat_view(monthly_schedule):
     else:
         st.info("このコマの予定はありません。")
 
-    if st.checkbox(
-        "補助：1コマずつ席を登録する（席メモ）を表示",
-        key="show_single_slot_seat_registration",
-    ):
-
-        st.markdown("### 今日の席を登録")
-
-        seat_slot_label_map = build_slot_label_map(timeslots)
-        seat_register_slot_options = ["1", "2", "3", "4", "5", "6", "7"]
-
-
-        seat_register_slot = st.selectbox(
-            "登録するコマ",
-            seat_register_slot_options,
-            key="seat_register_slot",
-            format_func=lambda x: format_slot_label(x, seat_slot_label_map),
-        )
-
-        registration_today_seats = seat_assignments[
-            (seat_assignments["date"].astype(str).str.strip() == today)
-            & (seat_assignments["slot"].astype(str).str.strip() == str(seat_register_slot).strip())
-        ].copy()
-
-
-
-        # 座席登録の候補生徒を、今日の予定だけでなく
-        # 月スケジュール / 例外追加・時間変更 / 既存座席登録 まで含めて広めに集める。
-        # 振替・当日追加の生徒が候補に出ない事故を防ぐ。
-        seat_plan_today = build_daily_plan_for_date(
-            dt.date.today(),
-            students_enrollment_source,
-            student_schedule,
-            monthly_schedule,
-            schedule_overrides,
-            timeslots,
-            include_inactive=False,
-            apply_enrollment_dates=True,
-        )
-        seat_plan_today = filter_student_ids(seat_plan_today, _seat_page_active_ids)
-
-        today_student_ids = set()
-        today_slot_student_ids = set()
-        seat_register_slot_norm = normalize_slot(seat_register_slot)
-
-        # 1) 共通ロジックで作った「今日の予定」
-        if not seat_plan_today.empty and "student_id" in seat_plan_today.columns:
-            _plan_today = seat_plan_today.copy()
-            _plan_today["student_id"] = _plan_today["student_id"].astype(str).str.strip()
-            if "slot" in _plan_today.columns:
-                _plan_today["slot"] = _plan_today["slot"].astype(str).str.strip().map(normalize_slot)
-            today_student_ids |= set(_plan_today["student_id"].tolist())
-            if "slot" in _plan_today.columns:
-                today_slot_student_ids |= set(
-                    _plan_today.loc[
-                        _plan_today["slot"] == seat_register_slot_norm,
-                        "student_id",
-                    ].tolist()
-                )
-
-        # 2) 保存済みの月スケジュール（その日の確定予定）
-        if not monthly_schedule.empty:
-            _ms = monthly_schedule.copy()
-            for _c in ["date", "student_id", "slot"]:
-                if _c not in _ms.columns:
-                    _ms[_c] = ""
-                _ms[_c] = _ms[_c].fillna("").astype(str).str.strip()
-            _ms["slot"] = _ms["slot"].map(normalize_slot)
-            _ms_day = _ms[_ms["date"] == today].copy()
-            if not _ms_day.empty:
-                today_student_ids |= set(_ms_day["student_id"].tolist())
-                today_slot_student_ids |= set(
-                    _ms_day.loc[_ms_day["slot"] == seat_register_slot_norm, "student_id"].tolist()
-                )
-
-        # 3) その日の例外（追加 / 時間変更 / 振替）
-        if not schedule_overrides.empty:
-            _ov = schedule_overrides.copy()
-            for _c in ["date", "student_id", "slot", "action"]:
-                if _c not in _ov.columns:
-                    _ov[_c] = ""
-                _ov[_c] = _ov[_c].fillna("").astype(str).str.strip()
-            _ov["slot"] = _ov["slot"].map(normalize_slot)
-            _ov["action_norm"] = _ov["action"].map(normalize_action_value)
-            _ov_day = _ov[
-                (_ov["date"] == today)
-                & (_ov["action_norm"].isin(["追加", "時間変更"]))
-            ].copy()
-            if not _ov_day.empty:
-                today_student_ids |= set(_ov_day["student_id"].tolist())
-                today_slot_student_ids |= set(
-                    _ov_day.loc[_ov_day["slot"] == seat_register_slot_norm, "student_id"].tolist()
-                )
-
-        # 4) すでに登録するコマに座席登録済みの生徒も候補に残す
-        if not registration_today_seats.empty and "student_id" in registration_today_seats.columns:
-            _seat_ids = set(
-                registration_today_seats["student_id"].astype(str).str.strip().tolist()
-            )
-            today_student_ids |= _seat_ids
-            today_slot_student_ids |= _seat_ids
-
-        today_student_ids = {sid for sid in today_student_ids if sid}
-        today_slot_student_ids = {sid for sid in today_slot_student_ids if sid}
-
-        include_all_active_for_seat = st.checkbox(
-            "候補に全在籍生徒も含める",
-            value=False,
-            key=f"seat_include_all_active_{today}_{seat_register_slot}",
-            help="振替・追加の生徒が見つからない時に、全在籍生徒からも選べるようにします。",
-        )
-
-        active_students_for_seat = seat_students.copy()
-
-        if include_all_active_for_seat:
-            pass
-        elif today_slot_student_ids:
-            active_students_for_seat = active_students_for_seat[
-                active_students_for_seat["student_id"].astype(str).str.strip().isin(today_slot_student_ids)
-            ].copy()
-        elif today_student_ids:
-            active_students_for_seat = active_students_for_seat[
-                active_students_for_seat["student_id"].astype(str).str.strip().isin(today_student_ids)
-            ].copy()
-        else:
-            active_students_for_seat = active_students_for_seat.iloc[0:0].copy()
-
-
-        seat_student_options = [("", "空席")]
-
-
-        if not active_students_for_seat.empty:
-            active_students_for_seat = active_students_for_seat.sort_values("display_name")
-
-
-            for _, r in active_students_for_seat.iterrows():
-                sid = str(r.get("student_id", "")).strip()
-                name = str(r.get("display_name", "")).strip()
-                if sid:
-                    seat_student_options.append((sid, name if name else sid))
-
-
-        seat_student_ids = [x[0] for x in seat_student_options]
-        seat_student_labels = {sid: label for sid, label in seat_student_options}
-
-
-        current_by_seat = {}
-        notes_by_seat = {}
-        for _, r in registration_today_seats.iterrows():
-            number = str(r.get("seat_no", "")).strip()
-            current_by_seat[number] = str(r.get("student_id", "")).strip()
-            notes_by_seat[number] = str(r.get("note", "")).strip()
-
-
-
-        new_seat_rows = []
-
-
-        for seat_no in ["1", "2", "3", "4", "5"]:
-            current_sid = current_by_seat.get(seat_no, "")
-            default_index = seat_student_ids.index(current_sid) if current_sid in seat_student_ids else 0
-
-            if current_sid == "__RESERVED__":
-                st.caption(f"席{seat_no}: 使用予定")
-                new_seat_rows.append({
-                    "date": today, "slot": seat_register_slot, "seat_no": seat_no,
-                    "student_id": current_sid, "note": notes_by_seat[seat_no],
-                })
-                continue
-            if current_sid and current_sid not in _seat_page_active_ids:
-                st.caption(f"席{seat_no}: {student_name_map.get(current_sid, current_sid)}（在籍対象外・保存済み配置を保持）")
-                continue
-
-            selected_sid = st.selectbox(
-                f"席{seat_no}",
-                seat_student_ids,
-                index=default_index,
-                key=f"seat_assign_{today}_{seat_register_slot}_{seat_no}",
-                format_func=lambda sid: seat_student_labels.get(sid, sid)
-            )
-
-
-            note = st.text_input(
-                f"席{seat_no} メモ",
-                value=notes_by_seat.get(seat_no, ""),
-                key=f"seat_note_{today}_{seat_register_slot}_{seat_no}",
-                placeholder="例：2コマ連続、自習あり、準備済み など"
-            )
-
-
-            if selected_sid:
-                new_seat_rows.append({
-                    "date": today,
-                    "slot": str(seat_register_slot).strip(),
-                    "seat_no": seat_no,
-                    "student_id": selected_sid,
-                    "note": note.strip(),
-                })
-
-
-        if st.button(
-            "💾 今日の席を保存", key=f"save_seats_{today}_{seat_register_slot}", disabled=single_save_blocked,
-        ) and not single_save_blocked:
-            # =========================================
-            # 重複チェック（同じコマで同じ生徒が複数席）
-            # =========================================
-            duplicate_errors = []
-            seen_students = set()
-            for r in new_seat_rows:
-                sid = str(r.get("student_id", "")).strip()
-                if not sid or sid == "__RESERVED__":
-                    continue
-                if sid in seen_students:
-                    duplicate_errors.append(f"{seat_register_slot}コマで同じ生徒が複数席に入っています")
-                seen_students.add(sid)
-
-
-            if duplicate_errors:
-                st.error("⚠ 入力エラーがあります\n" + "\n".join(duplicate_errors))
-                st.stop()
-
-            target_date = today
-            target_slot = str(seat_register_slot).strip()
-
-
-            others = seat_assignments[
-                ~(
-                    (seat_assignments["date"].astype(str).str.strip() == target_date)
-                    & (seat_assignments["slot"].astype(str).str.strip() == target_slot)
-                )
-            ].copy()
-
-
-            new_df = pd.DataFrame(new_seat_rows, columns=SEAT_ASSIGNMENT_COLS)
-
-
-            save_df = pd.concat([others, new_df], ignore_index=True)
-            save_df = save_df[SEAT_ASSIGNMENT_COLS].fillna("")
-
-
-            if save_seat_table(save_df, "single"):
-                st.session_state["seat_display_slot"] = str(target_slot)
-                st.success("今日の席を保存しました。")
-                st.rerun()
-
     st.divider()
     # =====================================================
     # 📋 今日の予定（座席登録用ミニ一覧）
@@ -7747,18 +7492,17 @@ def render_integrated_seat_view(monthly_schedule):
     # 今日の予定（座席確認用）
     # monthly_schedule.csv がある日は月スケジュールを優先する。
     # 追加・キャンセルの例外も build_daily_plan_for_date 側で反映済み。
-    if "seat_plan_today" not in locals():
-        seat_plan_today = build_daily_plan_for_date(
-            dt.date.today(),
-            students_enrollment_source,
-            student_schedule,
-            monthly_schedule,
-            schedule_overrides,
-            timeslots,
-            include_inactive=False,
-            apply_enrollment_dates=True,
-        )
-        seat_plan_today = filter_student_ids(seat_plan_today, _seat_page_active_ids)
+    seat_plan_today = build_daily_plan_for_date(
+        dt.date.today(),
+        students_enrollment_source,
+        student_schedule,
+        monthly_schedule,
+        schedule_overrides,
+        timeslots,
+        include_inactive=False,
+        apply_enrollment_dates=True,
+    )
+    seat_plan_today = filter_student_ids(seat_plan_today, _seat_page_active_ids)
 
     if not seat_plan_today.empty:
         for _, r in seat_plan_today.iterrows():
@@ -8725,7 +8469,7 @@ def render_integrated_seat_view(monthly_schedule):
         save_df = save_df[SEAT_ASSIGNMENT_COLS].fillna("")
 
 
-        if save_seat_table(save_df, "grid"):
+        if save_seat_table(save_df):
             st.success("今日の配置表を保存しました。")
             st.rerun()
 

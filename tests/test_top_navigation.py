@@ -365,30 +365,34 @@ class TopNavigationTests(unittest.TestCase):
         self.assertEqual(self.at.selectbox(key='admin_section_selector').value, '🗓️ 月スケジュール')
         self.assertTrue(any(r.label == '表示する機能' for r in self.at.radio))
 
-    def test_single_slot_seat_registration_can_be_revealed_without_writing(self):
+    def test_seat_page_omits_single_slot_form_and_preserves_saved_note(self):
+        from classroom_csv import classroom_file_signature
+
         today = date.today().isoformat()
         self.f.write('seat_assignments.csv', [
             dict(date=today, slot='1', seat_no='1', student_id='DEMO001', note='架空の既存席メモ'),
         ])
         path = self.f.data / 'seat_assignments.csv'
         before = path.read_bytes(), path.stat().st_mtime_ns
-        toggle = 'show_single_slot_seat_registration'
         note = f'seat_note_{today}_1_1'
-        save = f'save_seats_{today}_1'
+        self.at.session_state[f'seat_draft_signature_{today}'] = {
+            'grid': classroom_file_signature(path),
+            'single': None,
+        }
+        self.at.session_state[note] = '架空の旧下書き'
 
         self.nav('座席')
-        self.assertFalse(self.at.checkbox(key=toggle).value)
-        for visible in (False, True, False, True):
-            if self.at.checkbox(key=toggle).value != visible:
-                self.at.checkbox(key=toggle).set_value(visible).run()
-                self.check()
-            self.assertEqual(any(w.key == 'seat_register_slot' for w in self.at.selectbox), visible)
-            self.assertEqual(any(w.key == note for w in self.at.text_input), visible)
-            self.assertEqual(any(w.key == save for w in self.at.button), visible)
-            self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
-            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        self.assertNotIn('show_single_slot_seat_registration', {w.key for w in self.at.checkbox})
+        self.assertNotIn('seat_register_slot', {w.key for w in self.at.selectbox})
+        self.assertNotIn(note, {w.key for w in self.at.text_input})
+        self.assertNotIn(f'save_seats_{today}_1', {w.key for w in self.at.button})
+        self.assertNotIn(f'reload_seat_draft_{today}', {w.key for w in self.at.button})
+        self.assertFalse(any(r.label == '表示する機能' for r in self.at.radio))
+        self.assertEqual(self.at.selectbox(key=f'seat_grid_{today}_1_1').value, 'DEMO001')
+        self.assertFalse(self.at.button(key=f'save_seat_grid_{today}').disabled)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
-    def test_daily_seat_registration_works_with_single_slot_form_hidden(self):
+    def test_daily_seat_registration_works_without_single_slot_form(self):
         today = date.today().isoformat()
         self.f.write('students.csv', [
             dict(student_id=sid, display_name=f'架空生徒{sid}', is_active='true')
@@ -399,7 +403,7 @@ class TopNavigationTests(unittest.TestCase):
             for sid in ('DEMO001', 'DEMO002')
         ])
         self.nav('座席')
-        self.assertFalse(self.at.checkbox(key='show_single_slot_seat_registration').value)
+        self.assertNotIn('show_single_slot_seat_registration', {w.key for w in self.at.checkbox})
 
         self.at.selectbox(key='default_seat_student').set_value('DEMO001').run()
         self.at.selectbox(key='default_seat_no').set_value('1').run()
