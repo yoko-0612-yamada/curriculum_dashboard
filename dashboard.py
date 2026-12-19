@@ -3499,9 +3499,10 @@ def save_monthly_schedule_with_confirmation(df: pd.DataFrame, confirmed_months=(
         new_rows = df.reindex(columns=MONTHLY_SCHEDULE_COLS, fill_value="").fillna("").astype(str).reset_index(drop=True)
         # 確定状態だけを登録する操作では、CSVの改行や更新日時も維持する。
         if old_bytes is None or not old_rows.equals(new_rows):
-            write_csv_atomic(df, csv_path)
+            write_csv_atomic(df, csv_path, invalidate_cache=False)
             csv_saved = True
         tmp_path.replace(state_path)
+        clear_csv_cache(calendar_only=True)
     except Exception:
         if csv_saved:
             if old_bytes is None:
@@ -3715,6 +3716,15 @@ def latest_course_for_student(student_id: str, progress_df: pd.DataFrame):
     return str(df.iloc[-1]["course_id"])
 
 
+def _read_csv_file(path_str: str, encoding: str, text_columns: tuple[str, ...]) -> pd.DataFrame:
+    path = Path(path_str)
+    converters = dict.fromkeys(text_columns, str)
+    try:
+        return pd.read_csv(path, encoding=encoding, converters=converters)
+    except UnicodeDecodeError:
+        return pd.read_csv(path, encoding="cp932", converters=converters)
+
+
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
 @st.cache_data(show_spinner=False)
 def _read_csv_cached_core(
@@ -3724,22 +3734,27 @@ def _read_csv_cached_core(
     size: int,
     text_columns: tuple[str, ...] = (),
 ) -> pd.DataFrame:
-    """d298: CSV読み込みをキャッシュする内部関数。
+    """更新時刻とサイズをキーに含め、変更されたCSVを読み直す。"""
+    return _read_csv_file(path_str, encoding, text_columns)
 
-    mtime_ns と size を引数に含めることで、ファイル更新時は自然に再読込する。
-    """
-    path = Path(path_str)
-    converters = dict.fromkeys(text_columns, str)
+
+@st.cache_data(show_spinner=False)
+def _read_calendar_csv_cached_core(
+    path_str: str,
+    encoding: str,
+    file_version: tuple[int, int, int, int],
+    text_columns: tuple[str, ...],
+) -> pd.DataFrame:
+    """月予定と例外予定を保存後にまとめて更新できるよう、個別にキャッシュする。"""
+    return _read_csv_file(path_str, encoding, text_columns)
+
+
+def clear_csv_cache(*, calendar_only: bool = False) -> None:
+    """CSV保存後に、画面の再表示で古いキャッシュを使わないようにする。"""
     try:
-        return pd.read_csv(path, encoding=encoding, converters=converters)
-    except UnicodeDecodeError:
-        return pd.read_csv(path, encoding="cp932", converters=converters)
-
-
-def clear_csv_cache() -> None:
-    """d298: CSV保存後に古い読み込みキャッシュを残さないためのクリア処理。"""
-    try:
-        _read_csv_cached_core.clear()
+        _read_calendar_csv_cached_core.clear()
+        if not calendar_only:
+            _read_csv_cached_core.clear()
     except Exception:
         try:
             st.cache_data.clear()
@@ -3773,13 +3788,15 @@ def safe_read_csv(
 
     try:
         stat = path.stat()
-        df = _read_csv_cached_core(
-            str(path),
-            encoding,
-            int(stat.st_mtime_ns),
-            int(stat.st_size),
-            text_columns,
-        ).copy()
+        if path in (MONTHLY_SCHEDULE_CSV, SCHEDULE_OVERRIDES_CSV):
+            # 同じサイズ・時刻でも、置換された予定は別の版として扱う。
+            file_version = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            df = _read_calendar_csv_cached_core(str(path), encoding, file_version, text_columns)
+        else:
+            df = _read_csv_cached_core(
+                str(path), encoding, int(stat.st_mtime_ns), int(stat.st_size), text_columns,
+            )
+        df = df.copy()
     except Exception as e:
         if show_message:
             st.error(f"CSV読み込みエラー: {path}\n{e}")
@@ -4617,7 +4634,7 @@ def session_mark(v: str) -> str:
 
 
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
-def write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
+def write_csv_atomic(df: pd.DataFrame, path: Path, *, invalidate_cache: bool = True) -> None:
     # path は str で渡されることもあるので Path に正規化
     path = Path(path)
     tmp = None
@@ -4639,7 +4656,8 @@ def write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
             except OSError:
                 pass
         raise
-    clear_csv_cache()
+    if invalidate_cache:
+        clear_csv_cache()
 
 
 def save_classroom_csv_batch(writes, **options) -> None:

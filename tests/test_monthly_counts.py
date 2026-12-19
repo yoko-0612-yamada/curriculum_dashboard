@@ -225,18 +225,38 @@ class MonthlyCountUiTests(unittest.TestCase):
             dict(student_id='DEMO001', date='2026-10-09', slot='2', session_type=kind, reason='通常')
             for kind in ('授業', '自習')
         ])
+        overrides = f.data / 'schedule_overrides.csv'
+        extra = dict(student_id='DEMO001', date='2026-10-16', slot='3', action='追加', session_type='自習')
+        f.write(overrides.name, [extra])
         at = self.launch_from_calendar(f)
         self.assert_confirmation_ui(at, '未確定', disabled=False)
         self.stage_manual_row(at)
         self.assert_confirmation_ui(at, '未確定', disabled=False)
         at.button(key='monthly_week_open_2026_10_open_all').click().run()
         warning = next(w.value for w in at.warning if '重複予定あり' in w.value)
+        self.assertTrue(any('3コマ｜自習' in item.value for item in at.markdown))
+
+        # The calendar should refresh the override even when its usual cache key is unchanged.
+        stat = overrides.stat()
+        f.write(overrides.name, [dict(extra, slot='4')])
+        os.utime(overrides, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual((overrides.stat().st_size, overrides.stat().st_mtime_ns),
+                         (stat.st_size, stat.st_mtime_ns))
 
         # An attendance update just before saving must reach both calendar views.
         f.write('attendance_log.csv', [
             dict(student_id='DEMO001', date='2026-10-15', kind='lesson'),
         ])
-        reads = {f.data / 'monthly_schedule.csv': 0, f.data / 'attendance_log.csv': 0}
+        unrelated = (
+            'curriculum_courses.csv', 'curriculum_tasks.csv', 'curriculum_progress.csv',
+            'kentei_exam_schedule.csv', 'kentei_tasks.csv', 'kentei_progress.csv',
+            'seat_assignments.csv', 'default_seats.csv',
+        )
+        expected_reads = {
+            'monthly_schedule.csv': 2, 'schedule_overrides.csv': 1, 'attendance_log.csv': 1,
+            **dict.fromkeys(unrelated, 0),
+        }
+        reads = dict.fromkeys((f.data / name for name in expected_reads), 0)
 
         def observe_open(open_file):
             def count_reads(file, mode='r', *args, **kwargs):
@@ -254,9 +274,9 @@ class MonthlyCountUiTests(unittest.TestCase):
             trace = self.click_batch_save(at)
         self.assertCountEqual(trace, ['run', 'save', 'render'])
         self.assertLess(trace.index('save'), trace.index('render'))
-        self.assertEqual({path.name: count for path, count in reads.items()}, {
-            'monthly_schedule.csv': 2, 'attendance_log.csv': 1,
-        })
+        self.assertEqual({path.name: count for path, count in reads.items()}, expected_reads)
+        self.assertTrue(any('4コマ｜自習' in item.value for item in at.markdown))
+        self.assertFalse(any('3コマ｜自習' in item.value for item in at.markdown))
         self.assertTrue(any('1コマ｜授業｜✅出席済' in item.value for item in at.markdown))
         counts = next(item.value for item in at.dataframe if '授業実績回数' in item.value.columns)
         self.assertEqual(counts['授業実績回数'].tolist(), [1])
@@ -269,6 +289,18 @@ class MonthlyCountUiTests(unittest.TestCase):
         self.assertEqual(confirmation['confirmed_dates'], ['2026-10-15'])
         rows = pd.read_csv(f.data / 'monthly_schedule.csv', dtype=str)
         self.assertEqual(rows['date'].tolist(), ['2026-10-09', '2026-10-09', '2026-10-15'])
+
+        # An unrelated file still gets reloaded if another operation actually changes it.
+        reads = dict.fromkeys(reads, 0)
+        f.write('curriculum_courses.csv', [])
+        with patch.object(builtins, 'open', observe_open(builtins.open)), patch.object(
+            io, 'open', observe_open(io.open)
+        ):
+            at.run()
+        self.assertFalse(at.exception, [e.message for e in at.exception])
+        self.assertEqual({path.name: count for path, count in reads.items() if count}, {
+            'curriculum_courses.csv': 1, 'attendance_log.csv': 1,
+        })
 
     def test_month_batch_conflict_preserves_draft_and_changed_files(self):
         for changed in ('monthly_schedule.csv', 'monthly_schedule_confirmation.json'):
