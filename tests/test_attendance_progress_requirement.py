@@ -1,5 +1,6 @@
 """Progress requires an actual lesson, independently of row order or view mode."""
 from datetime import date,timedelta
+import re
 import unittest
 import pandas as pd
 from streamlit.testing.v1 import AppTest
@@ -44,21 +45,37 @@ class RequirementUiTests(unittest.TestCase):
             '    overdue_df = pd.DataFrame(overdue_rows)',1)
         src=src.replace('                pending_count = len(pending_ids)',
             '                st.session_state["audit_missing"] = missing_progress_ids\n                pending_count = len(pending_ids)',1)
-        src=src.replace('        # 次に見る候補',
-            '        # 次に見る候補',1)
+        src=src.replace(
+            '    today_rows = []\n',
+            '    st.session_state["audit_unfinished_days"] = []\n    today_rows = []\n',
+            1,
+        )
+        src, count = re.subn(
+            r'(?m)^( +)(plan_day = build_daily_plan_for_date\(\n)'
+            r'(?= +d_date,\n +students,\n +_schedule_for_unfinished,)',
+            r'\1st.session_state["audit_unfinished_days"].append(d_str)\n\1\2',
+            src,
+        )
+        self.assertEqual(count, 1)
         needle='        next_candidates = today_view.copy()'
         src=src.replace(needle,'        st.session_state["audit_status"] = today_view[["student_id", "進捗完了"]].to_dict("records")\n'+needle,1)
         f.app.write_text(src)
         at=AppTest.from_file(str(f.app),default_timeout=60);at.session_state['auth_ok']=True
         return f,at,protected,past,today
 
-    def assert_consistent(self,at,expected,past,today):
+    def assert_consistent(self,at,expected,past,today,*,unfinished=True):
         at.run();self.assertFalse(at.exception,[e.message for e in at.exception])
         summary=at.session_state['audit_summary']
         self.assertIn(f'進捗 {len(expected)} /',summary)
         self.assertEqual(set(at.session_state['audit_missing']),expected)
         self.assertEqual({r['student_id'] for r in at.session_state['audit_status'] if not r['進捗完了']},expected)
         current,previous=at.session_state['audit_unfinished']
+        days = at.session_state['audit_unfinished_days']
+        if not unfinished:
+            self.assertEqual((current, previous, days), ([], [], []))
+            return
+
+        self.assertEqual(days, [day.date().isoformat() for day in pd.date_range(today.replace(day=1), today)])
         self.assertEqual({r['student_id'] for r in current},expected)
         if past.month==today.month:
             self.assertEqual({r['student_id'] for r in previous if r['日付']==str(past)},expected)
@@ -67,10 +84,51 @@ class RequirementUiTests(unittest.TestCase):
         f,at,protected,past,today=self.launch();expected={'L','M1','M2','MA','FALSE'}
         self.assert_consistent(at,expected,past,today)
         at.button(key='app_nav_進捗').click()
-        self.assert_consistent(at,expected,past,today)
+        self.assert_consistent(at,expected,past,today,unfinished=False)
+        at.radio(key='view_mode_trial').set_value('検定課題')
+        self.assert_consistent(at,expected,past,today,unfinished=False)
         at.button(key='app_nav_確認').click()
         self.assert_consistent(at,expected,past,today)
         for p,state in protected.items():self.assertEqual((p.read_bytes(),p.stat().st_mtime_ns),state)
+
+    def test_progress_views_save_and_keep_attendance_check_without_unfinished_scan(self):
+        f, at, protected, _, today = self.launch()
+        at.run()
+        at.button(key='app_nav_進捗').click().run()
+
+        for sid, view, task_key, file, group_column, group_id, task_id in (
+            ('L', 'カリキュラム課題', 'curr_state_L_DEMO_C01_DEMO_T01',
+             'curriculum_progress.csv', 'course_id', 'DEMO_C01', 'DEMO_T01'),
+            ('FALSE', '検定課題', 'kentei_state_FALSE_4_DEMO_K01',
+             'kentei_progress.csv', 'grade', '4', 'DEMO_K01'),
+        ):
+            with self.subTest(view=view):
+                at.sidebar.selectbox(key='sidebar_student').set_value(sid)
+                at.radio(key='view_mode_trial').set_value(view).run()
+                self.assertFalse(at.exception, [e.message for e in at.exception])
+                self.assertEqual(at.session_state['audit_unfinished_days'], [])
+                check_key = f'today_no_progress_{today}_{sid}'
+                self.assertFalse(at.button(key=check_key).disabled)
+
+                at.selectbox(key=task_key).set_value('完了').run()
+                next(button for button in at.button if button.label == f'💾 保存（{view}）').click().run()
+                self.assertFalse(at.exception, [e.message for e in at.exception])
+                self.assertEqual(at.session_state['audit_unfinished_days'], [])
+                self.assertNotIn(check_key, {button.key for button in at.button})
+                self.assertTrue(any('今日の進捗は登録済み' in message.value for message in at.success))
+
+                stored = pd.read_csv(f.data / file, dtype=str, keep_default_na=False)
+                saved = stored.loc[
+                    stored['student_id'].eq(sid) & stored[group_column].eq(group_id)
+                    & stored['task_id'].eq(task_id),
+                ]
+                self.assertEqual(saved[['is_done', 'done_date']].to_dict('records'), [
+                    {'is_done': 'true', 'done_date': today.isoformat()},
+                ])
+
+        for name in ('attendance_log.csv', 'monthly_schedule.csv', 'progress_skip_ok.csv'):
+            path = f.data / name
+            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), protected[path])
 
     def test_self_only_no_alert_even_with_lesson_plans(self):
         f,at,_,past,today=self.launch()

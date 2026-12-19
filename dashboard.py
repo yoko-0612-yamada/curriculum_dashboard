@@ -9102,7 +9102,8 @@ if page == "閲覧":
     # 今月1日〜今日までを対象
     first_day = today.replace(day=1)
     today_str = today.strftime("%Y-%m-%d")
-    check_days = pd.date_range(first_day, today, freq="D")
+    # 進捗画面の出欠確認と「進捗なしで完了」は下の個別判定を使う。
+    check_days = () if is_progress_input else pd.date_range(first_day, today, freq="D")
     
     show_progress_warning = False
 
