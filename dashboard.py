@@ -9241,8 +9241,13 @@ if page == "閲覧":
 
             att_done = (d_str, sid) in done_keys
 
-            curr_done_src = curr_prog[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
-            kentei_done_src = kentei_prog[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
+            if is_attendance_input:
+                # 要約・未完了一覧・出欠カードで同じ完了行を使う。
+                curr_done_src = _summary_curr_done
+                kentei_done_src = _summary_kentei_done
+            else:
+                curr_done_src = curr_prog[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
+                kentei_done_src = kentei_prog[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
 
             if d_date < today:
                 # 昨日以前の未完了は、あとから今日進捗登録した場合でも消えるように
@@ -10098,8 +10103,12 @@ if page == "閲覧":
         prog_skip_df_for_status = load_progress_skip_ok().copy()
 
 
-        curr_done_df = curr_prog[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
-        kentei_done_df = kentei_prog[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
+        if is_attendance_input:
+            curr_done_df = _summary_curr_done
+            kentei_done_df = _summary_kentei_done
+        else:
+            curr_done_df = curr_prog[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
+            kentei_done_df = kentei_prog[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
 
         student_ids_today = today_view["student_id"].unique()
         attendance_done_by_id = {

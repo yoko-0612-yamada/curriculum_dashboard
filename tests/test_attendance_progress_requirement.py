@@ -30,12 +30,21 @@ class RequirementUiTests(unittest.TestCase):
         today=date.today();past=today-timedelta(days=1)
         cases={'L':['lesson'],'N':['lesson'],'K':['lesson'],'SK':['lesson'],'S':['selfstudy'],
                'A':['absence'],'C':['cancel'],'M1':['lesson','selfstudy'],'M2':['selfstudy','lesson'],
-               'MA':['lesson','absence'],'FALSE':['lesson']}
+               'MA':['lesson','absence'],'FALSE':['lesson'],'CSK':['lesson'],'KSK':['lesson']}
         f.write('students.csv',[dict(student_id=s,display_name=s,is_active='true',join_date='2020-01-01') for s in cases])
         f.write('monthly_schedule.csv',[dict(student_id=s,date=str(d),slot=str(i),session_type=t) for s in cases for d in [past,today] for i,t in [(1,'授業'),(2,'自習')]])
         f.write('attendance_log.csv',[dict(student_id=s,date=str(d),kind=k) for s,ks in cases.items() for d in [past,today] for k in ks])
-        f.write('curriculum_progress.csv',[dict(student_id=s,course_id='DEMO_C01',task_id='DEMO_T01',is_done=done,done_date=str(today)) for s,done in [('N','true'),('FALSE','false')]])
-        f.write('kentei_progress.csv',[dict(student_id='K',grade='4',task_id='DEMO_K01',is_done='true',done_date=str(today))])
+        f.write('curriculum_progress.csv', [
+            dict(student_id=sid, course_id='DEMO_C01', task_id='DEMO_T01',
+                 is_done=done, is_skip=skipped, done_date=str(today))
+            for sid, done, skipped in [('N', 'true', 'false'), ('FALSE', 'false', 'false'),
+                                       ('CSK', 'false', 'true')]
+        ])
+        f.write('kentei_progress.csv', [
+            dict(student_id=sid, grade='4', task_id='DEMO_K01',
+                 is_done=done, is_skip=skipped, done_date=str(today))
+            for sid, done, skipped in [('K', 'true', 'false'), ('KSK', 'false', 'true')]
+        ])
         f.write('progress_skip_ok.csv',[dict(student_id='SK',date=str(d),note='保持') for d in [past,today]])
         protected={p:(p.read_bytes(),p.stat().st_mtime_ns) for p in [f.data/n for n in ['attendance_log.csv','curriculum_progress.csv','kentei_progress.csv','progress_skip_ok.csv','monthly_schedule.csv']]}
         # Observe local results in the isolated app, without changing their logic.
@@ -57,8 +66,26 @@ class RequirementUiTests(unittest.TestCase):
             src,
         )
         self.assertEqual(count, 1)
+        # Count completion filtering only inside the unfinished-list calculation.
+        start = '    show_progress_warning = False\n'
+        end = '    if is_attendance_input and show_progress_warning:'
+        self.assertEqual(src.count(start), 1)
+        self.assertEqual(src.count(end), 1)
+        src = src.replace(start, start + (
+            '    st.session_state["audit_unfinished_completion_checks"] = 0\n'
+            '    _original_progress_completion_check = is_progress_task_completed\n'
+            '    def _audit_progress_completion_check(row):\n'
+            '        st.session_state["audit_unfinished_completion_checks"] += 1\n'
+            '        return _original_progress_completion_check(row)\n'
+            '    is_progress_task_completed = _audit_progress_completion_check\n'
+        ), 1).replace(end, '    is_progress_task_completed = _original_progress_completion_check\n' + end, 1)
         needle='        next_candidates = today_view.copy()'
-        src=src.replace(needle,'        st.session_state["audit_status"] = today_view[["student_id", "進捗完了"]].to_dict("records")\n'+needle,1)
+        src = src.replace(needle, (
+            '        st.session_state["audit_status"] = today_view[["student_id", "進捗完了"]].to_dict("records")\n'
+            '        st.session_state["audit_card_uses_summary_completion"] = (\n'
+            '            curr_done_df is _summary_curr_done, kentei_done_df is _summary_kentei_done,\n'
+            '        )\n'
+        ) + needle, 1)
         f.app.write_text(src)
         at=AppTest.from_file(str(f.app),default_timeout=60);at.session_state['auth_ok']=True
         return f,at,protected,past,today
@@ -81,14 +108,19 @@ class RequirementUiTests(unittest.TestCase):
             self.assertEqual({r['student_id'] for r in previous if r['日付']==str(past)},expected)
 
     def test_all_views_and_past_rules_match(self):
-        f,at,protected,past,today=self.launch();expected={'L','M1','M2','MA','FALSE'}
+        f,at,protected,past,today=self.launch();expected={'L','M1','M2','MA','FALSE','CSK','KSK'}
         self.assert_consistent(at,expected,past,today)
+        self.assertEqual(at.session_state['audit_unfinished_completion_checks'], 0)
+        self.assertEqual(at.session_state['audit_card_uses_summary_completion'], (True, True))
+        self.assertTrue(any('進捗登録がまだです' in message.value for message in at.warning))
         at.button(key='app_nav_進捗').click()
         self.assert_consistent(at,expected,past,today,unfinished=False)
         at.radio(key='view_mode_trial').set_value('検定課題')
         self.assert_consistent(at,expected,past,today,unfinished=False)
         at.button(key='app_nav_確認').click()
         self.assert_consistent(at,expected,past,today)
+        self.assertGreater(at.session_state['audit_unfinished_completion_checks'], 0)
+        self.assertEqual(at.session_state['audit_card_uses_summary_completion'], (False, False))
         for p,state in protected.items():self.assertEqual((p.read_bytes(),p.stat().st_mtime_ns),state)
 
     def test_progress_views_save_and_keep_attendance_check_without_unfinished_scan(self):
@@ -132,6 +164,8 @@ class RequirementUiTests(unittest.TestCase):
 
     def test_self_only_no_alert_even_with_lesson_plans(self):
         f,at,_,past,today=self.launch()
-        f.write('attendance_log.csv',[dict(student_id=s,date=str(d),kind='selfstudy') for s in ['L','N','K','SK','S','A','C','M1','M2','MA','FALSE'] for d in [past,today]])
+        student_ids = ['L', 'N', 'K', 'SK', 'S', 'A', 'C', 'M1', 'M2', 'MA', 'FALSE', 'CSK', 'KSK']
+        f.write('attendance_log.csv', [dict(student_id=s, date=str(d), kind='selfstudy')
+                                       for s in student_ids for d in [past, today]])
         self.assert_consistent(at,set(),past,today)
         self.assertFalse(any('最優先：進捗未登録' in m.value for m in at.markdown))
