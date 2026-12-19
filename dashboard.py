@@ -2704,7 +2704,8 @@ def require_unique_schedule_slot(day, sid, slot, students_df, weekly_df, monthly
 
 def schedule_duplicate_rows(day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
                             *, resolved_overrides_df=None, prepared_calendar_day=None,
-                            prepared_calendar_inputs=None, prepared_base_plan=None):
+                            prepared_calendar_inputs=None, prepared_base_plan=None,
+                            prepared_enriched_base_plan=None):
     """既存データは変更せず、有効な重複を警告用に検出する。"""
     plan = _active_plan_rows(build_daily_plan_for_date(
         day, students_df, weekly_df, monthly_df, overrides_df, timeslots_df,
@@ -2713,6 +2714,7 @@ def schedule_duplicate_rows(day, students_df, weekly_df, monthly_df, overrides_d
         prepared_calendar_day=prepared_calendar_day,
         prepared_calendar_inputs=prepared_calendar_inputs,
         prepared_base_plan=prepared_base_plan,
+        prepared_enriched_base_plan=prepared_enriched_base_plan,
     ))
     return plan[plan.duplicated(["student_id", "date", "slot"], keep=False)].copy()
 
@@ -4031,6 +4033,25 @@ def _prepare_daily_base_plan(target_date, student_schedule_df, monthly_schedule_
     return plan
 
 
+_DAILY_PLAN_STUDENT_COLUMNS = ["student_id", "display_name", "grade", "number_of_times", "join_date"]
+
+
+def _enrich_daily_base_plan(plan, base_students, timeslots):
+    """例外を反映する前の基本予定に生徒情報とコマ時刻を付ける。"""
+    if plan.empty:
+        return pd.DataFrame(columns=[
+            "date", "student_id", "weekday", "slot", "session_type", "display_name",
+            "grade", "number_of_times", "join_date", "start", "end", "note",
+        ])
+
+    plan = plan.merge(base_students[_DAILY_PLAN_STUDENT_COLUMNS], on="student_id", how="inner")
+    if not timeslots.empty:
+        return plan.merge(timeslots, on=["weekday", "slot"], how="left")
+    plan["start"] = ""
+    plan["end"] = ""
+    return plan
+
+
 def build_daily_plan_for_date(
     target_date,
     students_df: pd.DataFrame,
@@ -4046,6 +4067,7 @@ def build_daily_plan_for_date(
     prepared_calendar_day: dict | None = None,
     prepared_calendar_inputs: tuple[pd.DataFrame, set[str], pd.DataFrame] | None = None,
     prepared_base_plan: pd.DataFrame | None = None,
+    prepared_enriched_base_plan: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """
     date × student_id × slot の予定を1か所で作る共通関数。
@@ -4064,6 +4086,7 @@ def build_daily_plan_for_date(
     prepared_calendar_day は同じ日付の描画・警告・回数確認で使う読み取り専用の入力。
     prepared_calendar_inputs は同じ画面更新の生徒情報・コマ時刻を共有する読み取り専用の入力。
     prepared_base_plan は同じ日付・生徒・入力から作った、例外適用前の基本予定。
+    prepared_enriched_base_plan は元の予定キーに重複がない基本予定に、生徒情報とコマ時刻を付けたもの。
     """
     weekday_map_local = ["月", "火", "水", "木", "金", "土", "日"]
 
@@ -4090,27 +4113,19 @@ def build_daily_plan_for_date(
         )
     base_students, active_ids, ts = prepared_calendar_inputs
 
-    if prepared_base_plan is None:
-        plan = _prepare_daily_base_plan(
-            target_date_obj, student_schedule_df, monthly_schedule_df, active_ids,
-            prepared_calendar_day=prepared_calendar_day,
-        )
+    if prepared_enriched_base_plan is not None:
+        plan = prepared_enriched_base_plan.copy()
     else:
-        plan = prepared_base_plan.copy()
-    if not plan.empty and not preserve_conflicts:
-        plan = plan.drop_duplicates(subset=["student_id", "date", "slot"], keep="last")
-
-    # 生徒情報を付ける
-    student_cols = ["student_id", "display_name", "grade", "number_of_times", "join_date"]
-    if not plan.empty:
-        plan = plan.merge(base_students[student_cols], on="student_id", how="inner")
-        if not ts.empty:
-            plan = plan.merge(ts, on=["weekday", "slot"], how="left")
+        if prepared_base_plan is None:
+            plan = _prepare_daily_base_plan(
+                target_date_obj, student_schedule_df, monthly_schedule_df, active_ids,
+                prepared_calendar_day=prepared_calendar_day,
+            )
         else:
-            plan["start"] = ""
-            plan["end"] = ""
-    else:
-        plan = pd.DataFrame(columns=["date", "student_id", "weekday", "slot", "session_type", "display_name", "grade", "number_of_times", "join_date", "start", "end", "note"])
+            plan = prepared_base_plan.copy()
+        if not plan.empty and not preserve_conflicts:
+            plan = plan.drop_duplicates(subset=["student_id", "date", "slot"], keep="last")
+        plan = _enrich_daily_base_plan(plan, base_students, ts)
 
     # 日付例外を重ねる
     if prepared_calendar_day is None:
@@ -4239,7 +4254,7 @@ def build_daily_plan_for_date(
                             if _c not in add_view.columns:
                                 add_view[_c] = ""
 
-                    add_view = add_view.merge(base_students[student_cols], on="student_id", how="inner")
+                    add_view = add_view.merge(base_students[_DAILY_PLAN_STUDENT_COLUMNS], on="student_id", how="inner")
                     for _c in ["reason", "source"]:
                         if _c not in add_view.columns:
                             add_view[_c] = ""
@@ -23062,15 +23077,23 @@ elif page == "管理（入力）":
                     month_start, month_end, monthly_schedule, _calendar_resolved_overrides, confirmation,
                 )
                 _prepared_calendar_inputs = _prepare_daily_plan_inputs(students, timeslots, include_inactive=True)
+                _plan_students, _plan_active_ids, _plan_timeslots = _prepared_calendar_inputs
                 _calendar_rows = []
                 _prepared_base_plans = {}
+                _prepared_enriched_base_plans = {}
                 for _day_ts in pd.date_range(month_start, month_end, freq="D"):
                     _day = _day_ts.date()
                     _prepared_day = _prepared_calendar_days[_day.isoformat()]
-                    _prepared_base_plans[_day] = _prepare_daily_base_plan(
-                        _day, _empty_weekly_for_calendar, monthly_schedule, _prepared_calendar_inputs[1],
+                    _base_plan = _prepare_daily_base_plan(
+                        _day, _empty_weekly_for_calendar, monthly_schedule, _plan_active_ids,
                         prepared_calendar_day=_prepared_day,
                     )
+                    _prepared_base_plans[_day] = _base_plan
+                    # 表示用の重複集約で結合前の行が変わらない日だけ共有する。
+                    if not _base_plan.empty and not _base_plan.duplicated(["student_id", "date", "slot"]).any():
+                        _prepared_enriched_base_plans[_day] = _enrich_daily_base_plan(
+                            _base_plan, _plan_students, _plan_timeslots,
+                        )
                     _plan = build_daily_plan_for_date(
                         _day,
                         students,
@@ -23082,6 +23105,7 @@ elif page == "管理（入力）":
                         prepared_calendar_day=_prepared_day,
                         prepared_calendar_inputs=_prepared_calendar_inputs,
                         prepared_base_plan=_prepared_base_plans[_day],
+                        prepared_enriched_base_plan=_prepared_enriched_base_plans.get(_day),
                     )
                     if _plan is None or _plan.empty:
                         continue
@@ -23718,6 +23742,7 @@ elif page == "管理（入力）":
                         prepared_calendar_day=_prepared_calendar_days[_check_day.date().isoformat()],
                         prepared_calendar_inputs=_prepared_calendar_inputs,
                         prepared_base_plan=_prepared_base_plans[_check_day.date()],
+                        prepared_enriched_base_plan=_prepared_enriched_base_plans.get(_check_day.date()),
                     )
                     if not _duplicates.empty:
                         duplicate_days.extend(

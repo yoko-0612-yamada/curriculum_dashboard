@@ -105,11 +105,19 @@ class OverrideResolutionTests(RegressionCase):
                     base_before = base_plan.copy(deep=True)
                     shared = dict(kwargs, prepared_calendar_day=prepared[day],
                                   prepared_calendar_inputs=calendar_inputs, prepared_base_plan=base_plan)
-                    forbidden = Mock(side_effect=AssertionError('準備済みの基本予定を再計算しました'))
-                    with patch.dict(self.ns, _prepare_daily_base_plan=forbidden):
+                    guards = {'_prepare_daily_base_plan': Mock(side_effect=AssertionError('基本予定の再計算'))}
+                    if not base_plan.empty and not base_plan.duplicated(['student_id', 'date', 'slot']).any():
+                        enriched = self.call('_enrich_daily_base_plan', base_plan, calendar_inputs[0], calendar_inputs[2])
+                        enriched_before = enriched.copy(deep=True)
+                        shared['prepared_enriched_base_plan'] = enriched
+                        guards['_enrich_daily_base_plan'] = Mock(side_effect=AssertionError('生徒情報と時刻の再結合'))
+                    with patch.dict(self.ns, guards):
                         display = self.call('build_daily_plan_for_date', *args, include_inactive=True, **shared)
                         warnings = self.call('schedule_duplicate_rows', *args, **shared)
-                    forbidden.assert_not_called()
+                    for guard in guards.values():
+                        guard.assert_not_called()
+                    if 'prepared_enriched_base_plan' in shared:
+                        pd.testing.assert_frame_equal(enriched, enriched_before)
                     pd.testing.assert_frame_equal(base_plan, base_before)
                     pd.testing.assert_frame_equal(
                         display, self.call('build_daily_plan_for_date', *args, include_inactive=True, **kwargs),
@@ -134,6 +142,39 @@ class OverrideResolutionTests(RegressionCase):
                         self.assertEqual(active['slot'].tolist(), ['7'])
             pd.testing.assert_frame_equal(monthly, monthly_before)
             pd.testing.assert_frame_equal(resolved, resolved_before)
+
+    def test_shared_daily_base_retains_duplicate_student_master_rows(self):
+        day = '2026-12-06'
+        students = pd.DataFrame([
+            dict(student_id='002', display_name='架空マスタ先行'),
+            dict(student_id=' 002 ', display_name='架空マスタ後続'),
+            dict(student_id='2', display_name='架空別ID'),
+        ])
+        monthly = pd.DataFrame([
+            dict(student_id='002', date=day, slot='1.0', session_type='授業'),
+            dict(student_id='2', date=day, slot='1', session_type='自習'),
+        ])
+        times = pd.DataFrame([
+            dict(weekday='日', slot='1', start='13:00', end='14:00'),
+            dict(weekday='日', slot='1.0', start='14:00', end='15:00'),
+        ])
+        calendar_inputs = self.call('_prepare_daily_plan_inputs', students, times, include_inactive=True)
+        base_students, active_ids, timeslots = calendar_inputs
+        base = self.call('_prepare_daily_base_plan', dt.date.fromisoformat(day), self.empty, monthly, active_ids)
+        self.assertFalse(base.duplicated(['student_id', 'date', 'slot']).any())
+        enriched = self.call('_enrich_daily_base_plan', base, base_students, timeslots)
+        self.assertEqual(enriched['student_id'].tolist(), ['002', '002', '2'])
+
+        args = (day, students, self.empty, monthly, self.empty, times)
+        shared = dict(prepared_calendar_inputs=calendar_inputs, prepared_base_plan=base,
+                      prepared_enriched_base_plan=enriched)
+        display = self.call('build_daily_plan_for_date', *args, include_inactive=True, **shared)
+        warnings = self.call('schedule_duplicate_rows', *args, **shared)
+        pd.testing.assert_frame_equal(display, self.call('build_daily_plan_for_date', *args, include_inactive=True))
+        pd.testing.assert_frame_equal(warnings, self.call('schedule_duplicate_rows', *args))
+        self.assertEqual(display['display_name'].tolist(), ['架空マスタ後続', '架空別ID'])
+        self.assertEqual(warnings['student_id'].tolist(), ['002', '002'])
+        self.assertEqual(warnings['start'].tolist(), ['13:00', '13:00'])
 
 from . import test_student_calendar_list as calendar_fixture
 import unittest
