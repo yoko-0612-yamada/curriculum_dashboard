@@ -124,6 +124,46 @@ class PreparationSeatUiTests(unittest.TestCase):
     def saved_preparation(self):
         return self.fixture.read_csv("preparation_log.csv")
 
+    def test_seat_grid_shows_one_unassigned_notice_until_active_slots_are_saved(self):
+        self.plans(("2", "1"), ("002", "2"), ("002", "3"), ("2", "4"))
+        self.records.write("schedule_overrides.csv", [
+            dict(date=self.day, student_id="2", slot="4", action="キャンセル", note="架空の取消"),
+        ])
+        self.records.write("seat_assignments.csv", [self.seat_row("2", "1", "1")])
+        before = self.fixture.snapshot("seat_assignments.csv", "monthly_schedule.csv", "schedule_overrides.csv")
+
+        app = self.launch("座席")
+        self.assertEqual(self.fixture.snapshot(*before), before)
+        link = next(item for item in app.markdown if "今日の配置表へ" in item.value)
+        self.assertIn("#today-seat-grid", link.value)
+        heading = next(item for item in app if item.type in ("header", "subheader")
+                       and "今日の配置表" in item.value)
+        self.assertEqual(heading.proto.anchor, "today-seat-grid")
+        notices = [item for item in app.warning if "未配置" in item.value]
+        self.assertEqual(len(notices), 1)
+        notice = notices[0]
+        self.assertIn("未配置の予定が 2 件あります。", notice.value)
+        self.assertIn("2コマ：テストA（架空）", notice.value)
+        self.assertIn("3コマ：テストA（架空）", notice.value)
+        self.assertNotIn("テストB（架空）", notice.value)
+        nodes = list(app)
+        self.assertLess(nodes.index(link), nodes.index(heading))
+        self.assertLess(nodes.index(heading), nodes.index(notice))
+        self.assertTrue(any("表示中コマの予定と座席" in item.value for item in app.markdown))
+        self.assertTrue(any("今日の予定（座席確認）" in item.value for item in app.markdown))
+
+        for slot in ("2", "3"):
+            app.selectbox(key=f"seat_grid_{self.day}_{slot}_1").set_value("002").run()
+            self.assert_app(app)
+        app.button(key=f"save_seat_grid_{self.day}").click().run()
+        self.assert_app(app)
+        self.assertEqual([item.value for item in app.warning if "未配置" in item.value], [])
+        self.assertEqual(sum("全員配置されています" in item.value for item in app.success), 1)
+        saved = self.saved_seats()
+        self.assertEqual(set(zip(saved["student_id"], saved["slot"])), {("2", "1"), ("002", "2"), ("002", "3")})
+        for filename in ("monthly_schedule.csv", "schedule_overrides.csv"):
+            self.assertEqual(self.fixture.snapshot(filename)[filename], before[filename])
+
     def test_prefill_multi_slot_and_omitted_seat_then_reflect_in_seat_grid_and_clear_on_absence(self):
         self.plans(("002", "1"), ("002", "2"), ("002", "3"), ("2", "1"))
         yesterday = (self.fixture.today - timedelta(days=1)).isoformat()

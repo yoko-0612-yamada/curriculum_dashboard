@@ -7071,6 +7071,7 @@ def build_default_seat_auto_plan(default_seats, seat_assignments, seat_today_row
 def render_integrated_seat_view(monthly_schedule):
     """d364: 月スケジュール内で表示する今日の座席管理。"""
     st.subheader("🪑 座席表（今日の配置）")
+    st.markdown("[今日の配置表へ](#today-seat-grid)")
     st.markdown("### 今日の座席配置")
 
     today = dt.date.today().isoformat()
@@ -7902,7 +7903,7 @@ def render_integrated_seat_view(monthly_schedule):
 
     # 未配置があるコマを記録
     missing_slots = set()
-    missing_students = []
+    missing_assignments = []
 
     # =========================================
     # 🪑 重複席チェック
@@ -7958,30 +7959,8 @@ def render_integrated_seat_view(monthly_schedule):
             slot = normalize_slot(r.get("コマ", ""))
             missing_slots.add(slot)
 
-            student_name = str(r.get("生徒", "")).strip()
-
-            if student_name:
-                missing_students.append(
-                    f"{student_name}（{slot}コマ）"
-                )
-
-
-    # 未配置件数カウント
-    missing_count = 0
-    for r in seat_today_rows:
-        # キャンセル済みの確認行は、未配置件数に含めない
-        status_value = str(r.get("状態", "")).strip()
-        if "キャンセル済み" in status_value:
-            continue
-
-        if str(r.get("席", "")).strip() == "⚠ 未配置":
-            missing_count += 1
-
-    if seat_today_rows:
-        if missing_count > 0:
-            st.warning(f"⚠ 未配置の生徒が {missing_count} 人います")
-        else:
-            st.success("全員配置されています")
+            student_name = str(r.get("生徒", "")).strip() or str(r.get("student_id", "")).strip()
+            missing_assignments.append(f"- {slot}コマ：{student_name}")
 
     if seat_today_rows:
         seat_today_df = pd.DataFrame(seat_today_rows)
@@ -8172,15 +8151,15 @@ def render_integrated_seat_view(monthly_schedule):
         for msg in conflict_messages_saved:
             st.write(f"- {msg}")
 
-    if missing_students:
-        st.warning("⚠ 未配置の生徒がいます")
-
-
-    for msg in missing_students:
-        st.write(f"・{msg}")
-
-    st.markdown("### 🪑 今日の配置表")
+    st.subheader("🪑 今日の配置表", anchor="today-seat-grid")
     st.caption("縦＝コマ、横＝席1〜5で、今日1日の座席をまとめて登録します。")
+    if missing_assignments:
+        st.warning(
+            f"未配置の予定が {len(missing_assignments)} 件あります。\n\n"
+            + "\n".join(missing_assignments)
+        )
+    elif seat_today_rows:
+        st.success("全員配置されています")
 
 
     # 今日の配置表のプルダウン候補を作る
@@ -8486,6 +8465,9 @@ def render_integrated_seat_view(monthly_schedule):
 
     st.markdown("""
     <style>
+    #today-seat-grid {
+        scroll-margin-top: 11rem;
+    }
     .st-key-seat_grid_scroll > div:has(> .st-key-seat_grid_header) {
         position: sticky;
         top: 0;
