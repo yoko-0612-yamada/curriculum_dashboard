@@ -36,7 +36,7 @@ class CheckModeTests(unittest.TestCase):
         before = self.summary()
         self.f.write('sub_daily_check.csv', [])
         self.check()
-        self.assertFalse(any('最終確認｜今日の入力状況' in w.value for w in self.at.markdown))
+        self.assertEqual(self.summary(), before)
         self.assertEqual(self.at.session_state['audit_hint_ids'],[])
         self.assertEqual(dict(self.at.session_state['today_task_hint_map']),{})
         self.assertEqual(dict(self.at.session_state['today_sub_hint_map']),{})

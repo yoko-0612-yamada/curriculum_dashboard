@@ -58,7 +58,7 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.assertTrue(any('検定結果未登録' in w.value for w in self.at.warning))
         self.assertTrue(pd.read_csv(self.f.data/'sub_daily_check.csv').status.eq('pending').any())
         self.nav('進捗')
-        self.assertFalse(any('最終確認｜今日の入力状況' in m.value for m in self.at.markdown))
+        self.assertTrue(any('最終確認｜今日の入力状況' in m.value for m in self.at.markdown))
         self.assertFalse([k for k in self.keys() if k.startswith(
             ('att_save_', 'att_kind_', 'att_memo_', 'att_lesson_count_', 'prep_done_', 'sub_daily_done_', 'sub_daily_skip_'))])
         self.assertTrue(any(k.startswith('curr_state_') for k in self.keys()))

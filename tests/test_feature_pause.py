@@ -105,8 +105,17 @@ class FeaturePauseTests(RegressionCase):
     def test_typing_summary_uses_requested_date(self):
         tree=ast.parse(APP.read_text());node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='_typing_pending_count_for_date')
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(APP),'exec'),self.ns)
-        self.ns.update(_summary_today=date(2026,10,20),_summary_target_ids={'S'},_summary_typing_df=pd.DataFrame(),_att=pd.DataFrame([dict(date=f'2026-10-{d}',student_id='S',kind_norm='lesson') for d in [19,20]]))
         self.periods([['typing','2026-10-16','2026-10-20']])
+        self.ns.update(
+            today=date(2026, 10, 20),
+            target_ids={'S'},
+            typing_log=pd.DataFrame(),
+            _att=pd.DataFrame([
+                dict(date=f'2026-10-{day}', student_id='S', kind_norm='lesson') for day in (19, 20)
+            ]),
+            periods=self.call('load_feature_pause_periods', read_only=True),
+            read_only=True,
+        )
         self.assertEqual(self.call('_typing_pending_count_for_date',date(2026,10,19)),0)
         self.assertEqual(self.call('_typing_pending_count_for_date',date(2026,10,20)),1)
 

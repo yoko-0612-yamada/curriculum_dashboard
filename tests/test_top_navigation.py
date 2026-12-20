@@ -127,7 +127,6 @@ class TopNavigationTests(unittest.TestCase):
 
         shared_text = (
             '今日の在籍生徒数',
-            '最終確認｜今日の入力状況',
             '今日の未完了タスク',
             '未完了タスク（昨日以前）',
             'サブ課題は一時停止中',
@@ -144,6 +143,7 @@ class TopNavigationTests(unittest.TestCase):
                     self.at.error, self.at.success, self.at.info,
                 ) for w in group]
                 rendered.extend(w.label for w in self.at.expander)
+                self.assertEqual(sum('最終確認｜今日の入力状況' in v for v in rendered), 1)
                 for label in shared_text:
                     self.assertEqual(any(label in value for value in rendered), screen == '出席', label)
                 if screen == '進捗':

@@ -97,7 +97,95 @@ class SidebarStudentIdentityTests(unittest.TestCase):
             with self.subTest(screen=screen):
                 self.app.button(key=f"app_nav_{screen}").click().run()
                 self.assert_no_exception()
-                self.assertFalse(self.app.main.get_by_key("app_navigation").get("popover"))
+                missing, summary = self.attendance_header_details()
+                self.assertEqual(missing.proto.popover.label, "進捗未登録 1件")
+                self.assertEqual(summary.proto.popover.label, "今日の入力状況")
+                self.assertEqual([button.key for button in missing.button], ["jump_missing_2"])
+                self.assertIn("出欠 1 / 進捗 1", summary.markdown[0].value)
+
+    def test_header_opens_exact_students_and_refreshes_after_each_save(self):
+        self.fixture.write("attendance_log.csv", [
+            dict(student_id=sid, date=self.today, kind="lesson") for sid in ("002", "2")
+        ])
+        self.app.button(key="app_nav_座席").click().run()
+        self.assert_no_exception()
+        missing, _ = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 2件")
+
+        missing.button(key="jump_missing_2").click().run()
+        self.assert_no_exception()
+        self.assertEqual(self.app.button(key="app_nav_進捗").proto.type, "primary")
+        self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "2")
+        self.app.selectbox(key="curr_state_2_DEMO_C01_DEMO_T01").set_value("完了").run()
+        next(button for button in self.app.button if button.label == "💾 保存（カリキュラム課題）").click().run()
+        self.assert_no_exception()
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 1件")
+        self.assertEqual([button.key for button in missing.button], ["jump_missing_002"])
+        self.assertIn("出欠 0 / 進捗 1", summary.markdown[0].value)
+
+        missing.button(key="jump_missing_002").click().run()
+        self.assert_no_exception()
+        self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "002")
+        self.app.radio(key="view_mode_trial").set_value("検定課題").run()
+        self.app.selectbox(key="kentei_state_002_4_DEMO_K01").set_value("完了").run()
+        next(button for button in self.app.button if button.label == "💾 保存（検定課題）").click().run()
+        self.assert_no_exception()
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 0件")
+        self.assertFalse(missing.button)
+        self.assertIn("出欠 0 / 進捗 0", summary.markdown[0].value)
+
+        for path, expected in (("curriculum_progress.csv", "2"), ("kentei_progress.csv", "002")):
+            saved = pd.read_csv(self.fixture.data / path, dtype=str)
+            self.assertEqual(saved.loc[saved["is_done"].eq("true"), "student_id"].tolist(), [expected])
+
+    def test_calendar_and_seating_use_saved_records_without_syncing_subtasks(self):
+        self.fixture.write("attendance_log.csv", [
+            dict(student_id="2", date=self.today, kind="lesson"),
+        ])
+        self.fixture.write("sub_curricula.csv", [dict(sub_id="S", sub_name="サブ", is_active="true")])
+        self.fixture.write("sub_curriculum_items.csv", [
+            dict(sub_id="S", item_id="I", item_name="項目", order=1, is_active="true"),
+        ])
+        self.fixture.write("student_sub_progress.csv", [
+            dict(student_id="2", sub_id="S", current_item_id="I", is_active="true"),
+        ])
+        record = self.fixture.data / "sub_daily_check.csv"
+        before = record.read_bytes()
+        for screen in ("座席", "カレンダー"):
+            self.app.button(key=f"app_nav_{screen}").click().run()
+            self.assert_no_exception()
+            missing, summary = self.attendance_header_details()
+            self.assertEqual(missing.proto.popover.label, "進捗未登録 1件")
+            self.assertIn("サブ 0", summary.markdown[0].value)
+            self.assertEqual(record.read_bytes(), before)
+
+        # The current calendar draft removes the only recorded lesson today.
+        # The teacher's progress reminder remains based on the saved schedule.
+        self.app.session_state["monthly_schedule_edit_dirty"] = True
+        self.app.session_state["monthly_schedule_edit_df"] = pd.DataFrame(
+            {"date": [self.today], "student_id": ["002"], "slot": ["1"], "session_type": ["授業"]}
+        )
+        self.app.run()
+        self.assert_no_exception()
+        missing, _ = self.attendance_header_details()
+        self.assertEqual([button.key for button in missing.button], ["jump_missing_2"])
+        self.assertEqual(record.read_bytes(), before)
+        self.app.button(key="app_nav_進捗").click().run()
+        self.assert_no_exception()
+        _, summary = self.attendance_header_details()
+        self.assertIn("サブ 1", summary.markdown[0].value)
+
+        # A corrupt progress-only log should warn in the header without stopping seating.
+        broken = b'date,student_id\n"broken'
+        record.write_bytes(broken)
+        self.app.button(key="app_nav_座席").click().run()
+        self.assert_no_exception()
+        missing, summary = self.attendance_header_details()
+        self.assertEqual(missing.proto.popover.label, "進捗未登録 要確認")
+        self.assertIn("今日の記録を読み込めません", summary.markdown[0].value)
+        self.assertEqual(record.read_bytes(), broken)
 
     def test_header_popovers_work_with_the_older_streamlit_signature(self):
         render_popover = DeltaGenerator.popover

@@ -31,18 +31,19 @@ class TypingScopeTests(unittest.TestCase):
 
     def test_scope_counts_and_attendance_mode(self):
         self.run_view()
-        self.assertIsNone(self.summary())
+        progress_summary = self.summary()
+        self.assertIsNotNone(progress_summary)
         self.assertFalse(self.buttons())
         self.at.button(key='app_nav_出席').click().run()
         self.assertFalse(self.at.exception)
         baseline = self.summary()
-        self.assertIsNotNone(baseline)
+        self.assertEqual(progress_summary, baseline)
         self.at.button(key='app_nav_進捗').click().run()
         self.assertFalse(self.at.exception)
         for sid in ['A','B']:
             self.select(sid)
             self.assertEqual(self.buttons(), {f'typing_done_{self.today}_{sid}',f'typing_skip_{self.today}_{sid}',f'typing_past_done_{self.past}_{sid}',f'typing_past_skip_{self.past}_{sid}'})
-            self.assertIsNone(self.summary())
+            self.assertEqual(self.summary(), baseline)
             self.assertTrue(any('タイピング未完了：2件' in e.value for e in self.at.error))
         self.select('C'); self.assertFalse(self.buttons())
         self.assertTrue(any('今日のタイピングチェック対象ではありません' in c.value for c in self.at.caption))

@@ -317,6 +317,7 @@ from __future__ import annotations
 from pathlib import Path
 import datetime as dt
 import calendar as cal
+from dataclasses import dataclass
 from datetime import date
 import os
 import secrets
@@ -784,28 +785,41 @@ def render_app_navigation(current):
                 column.button(label, key=f"app_nav_{label}", width="stretch",
                               type="primary" if current == label else "secondary",
                               on_click=navigate_app, args=(label,))
-        if current == "出席":
+        if current is not None:
             with st.container(key="attendance_header_status"):
                 return st.columns(2, gap="small")
 
 
-def render_attendance_missing_progress(column, missing_ids, names, *, enrollment_error):
-    label = "進捗未登録 要確認" if enrollment_error else f"進捗未登録 {len(missing_ids)}件"
-    # 見出しの詳細は開閉の状態を保存しない。旧版の popover API でも表示する。
-    with column.popover(label, use_container_width=True):
-        if enrollment_error:
-            st.warning("在籍日付エラーがあります。今日の入力状況も確認してください。")
+def open_student_progress(student_id, show_inactive):
+    navigate_app("進捗")
+    st.session_state["pending_sidebar_student_id"] = student_id
+    if show_inactive:
+        st.session_state["include_inactive"] = True
+
+
+def render_today_input_status(columns, missing_ids, names, enrolled_ids, message, *, needs_review):
+    label = "進捗未登録 要確認" if needs_review else f"進捗未登録 {len(missing_ids)}件"
+    # 旧版の popover API でも表示できるよう、開閉用の引数は使わない。
+    with columns[0].popover(label, use_container_width=True):
+        if needs_review:
+            st.warning("今日の入力状況も確認してください。")
         if missing_ids:
             st.markdown("**最優先：進捗未登録**")
             for sid in missing_ids:
-                name = names.get(sid, "")
-                student_label = f"{sid}｜{name}" if name else sid
-                if st.button(f"⚠ {student_label} を開く", key=f"jump_missing_{sid}"):
-                    st.session_state["pending_sidebar_student_id"] = sid
-                    st.session_state["pending_input_mode"] = "進捗登録"
-                    st.rerun()
-        elif not enrollment_error:
+                name = names.get(sid)
+                if name:
+                    st.button(
+                        f"⚠ {sid}｜{name} を開く",
+                        key=f"jump_missing_{sid}",
+                        on_click=open_student_progress, args=(sid, sid not in enrolled_ids),
+                    )
+                else:
+                    st.caption(f"{sid}｜生徒マスタを確認してください")
+        elif not needs_review:
             st.info("今日の進捗未登録はありません。")
+
+    with columns[1].popover("今日の入力状況", use_container_width=True):
+        st.markdown(f"**最終確認｜今日の入力状況**\n\n{message}")
 
 
 # 非表示widgetの掃除で、移動先選択に必要な既存値を失わない。
@@ -1190,12 +1204,13 @@ SEAT_ASSIGNMENTS_CSV = DATA_DIR / "seat_assignments.csv"
 DEFAULT_SEATS_CSV = DATA_DIR / "default_seats.csv"
 
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
-def load_attendance_log() -> pd.DataFrame:
+def load_attendance_log(*, read_only=False) -> pd.DataFrame:
     if ATTENDANCE_LOG_CSV.exists():
         df = pd.read_csv(ATTENDANCE_LOG_CSV, dtype=str).fillna("")
     else:
         df = pd.DataFrame(columns=["date", "student_id", "kind", "memo"])
-        write_csv_atomic(df, ATTENDANCE_LOG_CSV)
+        if not read_only:
+            write_csv_atomic(df, ATTENDANCE_LOG_CSV)
         return df
 
     # normalize
@@ -1295,12 +1310,13 @@ def is_attendance_locked_plan(attended_keys: set[tuple[str, str]], student_id: s
     return (_attendance_lock_date_str(d), str(student_id).strip()) in (attended_keys or set())
 
 # [KEEP 2026-04-23] このファイル内で参照あり。現時点では使用中として維持。
-def load_progress_skip_ok() -> pd.DataFrame:
+def load_progress_skip_ok(*, read_only=False) -> pd.DataFrame:
     if PROGRESS_SKIP_OK_CSV.exists():
         df = pd.read_csv(PROGRESS_SKIP_OK_CSV, dtype=str).fillna("")
     else:
         df = pd.DataFrame(columns=["date", "student_id", "note"])
-        write_csv_atomic(df, PROGRESS_SKIP_OK_CSV)
+        if not read_only:
+            write_csv_atomic(df, PROGRESS_SKIP_OK_CSV)
         return df
 
 
@@ -1727,18 +1743,20 @@ def validate_feature_pause_periods(df: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
-def load_feature_pause_periods() -> pd.DataFrame:
+def load_feature_pause_periods(*, read_only=False) -> pd.DataFrame:
     try:
         if not Path(FEATURE_PAUSE_PERIODS_CSV).exists():
             return pd.DataFrame(columns=FEATURE_PAUSE_COLS)
         return validate_feature_pause_periods(pd.read_csv(FEATURE_PAUSE_PERIODS_CSV, dtype=str))
     except Exception as exc:
+        if read_only:
+            raise
         st.error(f"運用設定の停止期間を読み込めないため、関連する新規処理・設定保存を停止します。元ファイルは変更していません: {exc}")
         st.stop()
 
 
-def is_feature_paused(feature: str, target_date, *, periods_df=None) -> bool:
-    periods = load_feature_pause_periods() if periods_df is None else periods_df
+def is_feature_paused(feature: str, target_date, *, periods_df=None, read_only=False) -> bool:
+    periods = load_feature_pause_periods(read_only=read_only) if periods_df is None else periods_df
     try:
         if feature not in ["subtask", "typing"]:
             raise ValueError(f"不明な機能です: {feature}")
@@ -1749,6 +1767,8 @@ def is_feature_paused(feature: str, target_date, *, periods_df=None) -> bool:
             for _, row in periods.loc[periods["feature"].eq(feature)].iterrows()
         )
     except Exception as exc:
+        if read_only:
+            raise
         st.error(f"運用設定の停止判定ができません: {exc}")
         st.stop()
 
@@ -1761,11 +1781,13 @@ def require_feature_running(feature: str, target_date) -> None:
         st.stop()
 
 
-def feature_running_rows(df: pd.DataFrame, feature: str, date_column: str) -> pd.DataFrame:
-    periods = load_feature_pause_periods()
+def feature_running_rows(df: pd.DataFrame, feature: str, date_column: str, *, periods_df=None, read_only=False) -> pd.DataFrame:
+    periods = load_feature_pause_periods(read_only=read_only) if periods_df is None else periods_df
     if df.empty or periods.loc[periods["feature"].eq(feature)].empty:
         return df.copy()
-    mask = df[date_column].map(lambda value: not is_feature_paused(feature, value, periods_df=periods))
+    mask = df[date_column].map(
+        lambda value: not is_feature_paused(feature, value, periods_df=periods, read_only=read_only)
+    )
     return df.loc[mask].copy()
 
 
@@ -1791,16 +1813,19 @@ def set_feature_paused(feature: str, paused: bool, target_date) -> bool:
     return True
 
 
-def load_typing_log() -> pd.DataFrame:
+def load_typing_log(*, read_only=False) -> pd.DataFrame:
     if TYPING_LOG_CSV.exists():
         try:
             df = pd.read_csv(TYPING_LOG_CSV, dtype=str).fillna("")
         except Exception as e:
+            if read_only:
+                raise
             st.error(f"タイピング履歴ファイルを読み込めないため、保存できません。元ファイルは変更していません: {TYPING_LOG_CSV}\n{e}")
             st.stop()
     else:
         df = pd.DataFrame(columns=TYPING_LOG_COLS)
-        write_csv_atomic(df, TYPING_LOG_CSV)
+        if not read_only:
+            write_csv_atomic(df, TYPING_LOG_CSV)
         return df
 
     for c in TYPING_LOG_COLS:
@@ -4968,7 +4993,7 @@ SUB_DAILY_CHECK_COLS = [
 ]
 
 
-def _load_or_empty_csv(path: Path, columns: list[str]) -> pd.DataFrame:
+def _load_or_empty_csv(path: Path, columns: list[str], *, read_only=False) -> pd.DataFrame:
     """未作成・正常0件は空の表、既存ファイルの読込失敗は表示して停止する。"""
     path = Path(path)
     if not path.exists():
@@ -4977,6 +5002,8 @@ def _load_or_empty_csv(path: Path, columns: list[str]) -> pd.DataFrame:
     try:
         df = pd.read_csv(path, dtype=str).fillna("")
     except Exception as e:
+        if read_only:
+            raise
         st.error(f"サブ課題ファイルを読み込めないため、保存・自動同期できません。元ファイルは変更していません: {path}\n{e}")
         st.stop()
 
@@ -5030,8 +5057,8 @@ def save_sub_progress_log(df: pd.DataFrame) -> None:
     _save_sub_csv(df, SUB_PROGRESS_LOG_CSV, SUB_PROGRESS_LOG_COLS)
 
 
-def load_sub_daily_check() -> pd.DataFrame:
-    return _load_or_empty_csv(SUB_DAILY_CHECK_CSV, SUB_DAILY_CHECK_COLS)
+def load_sub_daily_check(*, read_only=False) -> pd.DataFrame:
+    return _load_or_empty_csv(SUB_DAILY_CHECK_CSV, SUB_DAILY_CHECK_COLS, read_only=read_only)
 
 
 def save_sub_daily_check(df: pd.DataFrame) -> None:
@@ -8331,6 +8358,206 @@ def render_integrated_seat_view(monthly_schedule):
             st.success("今日の配置表を保存しました。")
             st.rerun()
 
+@dataclass
+class TodayInputReview:
+    active_plan: pd.DataFrame
+    enrolled_ids: set[str]
+    enrollment_error: str
+    missing_ids: list[str]
+    message: str
+    curr_done: pd.DataFrame
+    kentei_done: pd.DataFrame
+    sub_checks: pd.DataFrame
+    sub_pending: pd.DataFrame
+    typing_log: pd.DataFrame
+
+
+def collect_today_progress_status(active_plan, today, attendance, curr_done, kentei_done, progress_skips):
+    """今日の出欠の有無と、授業分の進捗未登録を集計する。"""
+    attendance_today = attendance.loc[attendance["date"].eq(str(today))]
+    attended_ids = set(attendance_today["student_id"])
+    lesson_ids = set(attendance_today.loc[
+        attendance_today["kind"].map(normalize_attendance_kind_for_lock).eq("lesson"), "student_id"
+    ])
+    skipped_ids = set(progress_skips.loc[progress_skips["date"].eq(str(today)), "student_id"])
+    if active_plan.empty or not lesson_ids:
+        return attended_ids, []
+    planned_ids = active_plan.assign(
+        slot_number=pd.to_numeric(active_plan["slot"], errors="coerce"),
+    ).sort_values(["slot_number", "join_date", "display_name"])["student_id"].drop_duplicates()
+    missing_ids = [
+        sid for sid in planned_ids
+        if sid and sid in lesson_ids and sid not in skipped_ids
+        and not is_progress_done_today(curr_done, sid, today)
+        and not is_progress_done_today(kentei_done, sid, today)
+    ]
+    return attended_ids, missing_ids
+
+
+def build_today_input_review(today, saved_monthly_schedule, *, sync_subtasks=False, attendance=None):
+    enrolled_ids = set()
+    enrollment_error = ""
+    try:
+        enrolled_mask = student_enrollment_mask(students_enrollment_source, today)
+        enrolled_ids = set(
+            students_enrollment_source.loc[enrolled_mask, "student_id"].astype(str).str.strip()
+        )
+    except ValueError as exc:
+        enrollment_error = str(exc)
+
+    active_plan = _active_plan_rows(build_daily_plan_for_date(
+        today, students, student_schedule, saved_monthly_schedule, schedule_overrides, timeslots,
+        include_inactive=True,
+    ))
+    # 今日の表示では、旧データの「削除」も取消済みとして扱う。
+    for column in ("action", "status", "override_status", "reason"):
+        if column in active_plan.columns:
+            active_plan = active_plan.loc[~active_plan[column].fillna("").astype(str).str.strip().eq("削除")]
+
+    target_ids = (set(active_plan["student_id"]) & enrolled_ids) - {""}
+    read_only = not sync_subtasks
+    if attendance is None:
+        attendance = load_attendance_log(read_only=read_only)
+    progress_skips = load_progress_skip_ok(read_only=read_only)
+    curr_done = curr_prog.loc[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
+    kentei_done = kentei_prog.loc[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
+    attended_ids, missing_ids = collect_today_progress_status(
+        active_plan, today, attendance, curr_done, kentei_done, progress_skips,
+    )
+    # 入力状況の件数は当日在籍者。未登録リストには、保存済みの授業実績も確認用に残す。
+    attendance_pending = len(target_ids - attended_ids)
+    progress_pending = len(target_ids.intersection(missing_ids))
+
+    if sync_subtasks:
+        try:
+            sync_sub_daily_pending_for_date(attendance, today)
+        except Exception:
+            pass
+    sub_checks = load_sub_daily_check(read_only=read_only)
+    typing_log = load_typing_log(read_only=read_only)
+    periods = load_feature_pause_periods(read_only=read_only)
+
+    # 保存済み未確認記録は在籍状態で絞らず、要約と確認漏れ一覧で共有する。
+    sub_pending = pd.DataFrame(columns=SUB_DAILY_CHECK_COLS)
+    sub_today_pending = 0
+    sub_overdue_pending = 0
+    if isinstance(sub_checks, pd.DataFrame) and not sub_checks.empty:
+        _sub = sub_checks.copy()
+        for _c in SUB_DAILY_CHECK_COLS:
+            if _c not in _sub.columns:
+                _sub[_c] = ""
+            _sub[_c] = _sub[_c].fillna("").astype(str).str.strip()
+        sub_pending = feature_running_rows(
+            _sub[_sub["status"].str.lower().eq("pending")], "subtask", "date",
+            periods_df=periods, read_only=read_only,
+        )
+        if not sub_pending.empty:
+            sub_today_pending = int(
+                sub_pending["date"].eq(str(today)).sum()
+            )
+            sub_overdue_pending = int(
+                (sub_pending["date"] < str(today)).sum()
+            )
+
+    # d399: タイピングは「出席済みなのに done/skip がない」生徒を未入力とする。
+    typing_today_pending = 0
+    typing_yesterday_pending = 0
+    if isinstance(attendance, pd.DataFrame) and not attendance.empty:
+        _att = attendance.copy()
+        for _c in ["date", "student_id", "kind"]:
+            if _c not in _att.columns:
+                _att[_c] = ""
+            _att[_c] = _att[_c].fillna("").astype(str).str.strip()
+        _att["kind_norm"] = _att["kind"].map(normalize_attendance_kind_for_lock)
+
+        def _typing_pending_count_for_date(_d) -> int:
+            if is_feature_paused("typing", _d, periods_df=periods, read_only=read_only):
+                return 0
+            _ds = str(_d)
+            _ids = (
+                _att[
+                    _att["date"].eq(_ds)
+                    & _att["kind_norm"].isin(["lesson", "selfstudy"])
+                ]["student_id"]
+                .astype(str).str.strip()
+                .drop_duplicates().tolist()
+            )
+            if _d == today:
+                _ids = [sid for sid in _ids if sid in target_ids]
+            _count = 0
+            for _sid in _ids:
+                _rec = get_typing_today(typing_log, _sid, _d)
+                _status = str((_rec or {}).get("status", "")).strip().lower()
+                if _status not in ["done", "skip"]:
+                    _count += 1
+            return _count
+
+        typing_today_pending = _typing_pending_count_for_date(today)
+        typing_yesterday_pending = _typing_pending_count_for_date(
+            today - dt.timedelta(days=1)
+        )
+
+    unfinished = (
+        attendance_pending
+        + progress_pending
+        + sub_today_pending
+        + typing_today_pending
+    )
+    carryover = (
+        sub_overdue_pending
+        + typing_yesterday_pending
+    )
+
+    if unfinished == 0 and carryover == 0:
+        message = "✅ 今日のタスクはすべて入力済みです"
+    elif unfinished == 0:
+        message = (
+            f"✅ 今日の入力は完了しています。"
+            f" ただし前日以前の確認漏れが {carryover}件あります "
+            f"（サブ {sub_overdue_pending} / タイピング {typing_yesterday_pending}）"
+        )
+    else:
+        message = (
+            f"⚠ 今日の未入力タスクが {unfinished}件あります "
+            f"（出欠 {attendance_pending} / 進捗 {progress_pending} / "
+            f"サブ {sub_today_pending} / タイピング {typing_today_pending}）"
+        )
+        if carryover > 0:
+            message += (
+                f"　前日以前の確認漏れ {carryover}件"
+                f"（サブ {sub_overdue_pending} / タイピング {typing_yesterday_pending}）"
+            )
+
+    if enrollment_error:
+        message = "⚠ 在籍日付エラーのため、今日の入力状況は集計できません。"
+
+    sub_other_pending = len(sub_pending) - sub_today_pending - sub_overdue_pending
+    if sub_other_pending:
+        message += f"　サブ課題の確認待ち（その他の日付）：{sub_other_pending}件"
+
+    return TodayInputReview(
+        active_plan=active_plan, enrolled_ids=enrolled_ids, enrollment_error=enrollment_error,
+        missing_ids=missing_ids, message=message,
+        curr_done=curr_done, kentei_done=kentei_done,
+        sub_checks=sub_checks, sub_pending=sub_pending, typing_log=typing_log,
+    )
+
+
+def render_admin_today_input_status(columns, today, saved_monthly_schedule, *, attendance=None):
+    try:
+        review = build_today_input_review(today, saved_monthly_schedule, attendance=attendance)
+    except (OSError, ValueError):
+        render_today_input_status(
+            columns, (), {}, set(), "⚠ 今日の記録を読み込めませんでした。", needs_review=True,
+        )
+        return
+    names_by_id, _ = student_choice_labels(students)
+    render_today_input_status(
+        columns, review.missing_ids, names_by_id, review.enrolled_ids,
+        review.message, needs_review=bool(review.enrollment_error),
+    )
+
+
 if page == "閲覧":
     daily_view_options = ["カリキュラム課題", "検定課題"]
     check_view_options = [
@@ -8381,7 +8608,7 @@ if page == "閲覧":
             )) or _progress_key == "view_mode_trial":
                 st.session_state[_progress_key] = st.session_state[_progress_key]
 
-    attendance_header = render_app_navigation(
+    status_columns = render_app_navigation(
         "出席" if is_attendance_input else "進捗" if is_progress_input else "確認"
     )
 
@@ -8653,241 +8880,21 @@ if page == "閲覧":
 
     current_per_student = build_current_per_student(log_all)
 
-    # =========================================================
-    # d398: 今日の入力状況（最終確認）
-    # ログイン直後に確認できるよう、検定予定より前へ表示する。
-    # 普段の success / warning と区別しやすいよう紫系の確認パネルに統一。
-    # =========================================================
-    _summary_today = dt.date.today()
-    _today_unfinished_ids = set()
-    _today_unfinished_error = ""
-    try:
-        _today_unfinished_mask = student_enrollment_mask(students_enrollment_source, _summary_today)
-        _today_unfinished_ids = set(
-            students_enrollment_source.loc[_today_unfinished_mask, "student_id"].astype(str).str.strip()
-        )
-    except ValueError as exc:
-        _today_unfinished_error = str(exc)
-        st.error(f"今日の未完了・入力状況を作成できません: {exc}")
-
-    _summary_plan = build_daily_plan_for_date(
-        _summary_today,
-        students,
-        student_schedule,
-        monthly_schedule,
-        schedule_overrides,
-        timeslots,
-        include_inactive=True,  # 在籍判定前に現在フラグで除外しない
-    )
-
-    # 現在フラグで先行除外せず作った予定を、対象日在籍IDで絞る。
-    _summary_plan = filter_student_ids(_summary_plan, _today_unfinished_ids)
-
-    if isinstance(_summary_plan, pd.DataFrame) and not _summary_plan.empty:
-        _summary_cancel_mask = pd.Series(False, index=_summary_plan.index)
-        for _c in ["action", "status", "override_status", "reason"]:
-            if _c in _summary_plan.columns:
-                _vals = _summary_plan[_c].fillna("").astype(str).str.strip()
-                _summary_cancel_mask = _summary_cancel_mask | _vals.isin(
-                    ["キャンセル", "取消", "取消済み", "キャンセル済み", "削除"]
-                )
-        for _c in ["cancelled", "is_cancelled"]:
-            if _c in _summary_plan.columns:
-                _vals = _summary_plan[_c]
-                _summary_cancel_mask = _summary_cancel_mask | _vals.map(
-                    lambda v: (
-                        v is True
-                        or str(v).strip().lower() in ["true", "1", "yes"]
-                    )
-                ).fillna(False)
-        _summary_plan = _summary_plan.loc[~_summary_cancel_mask].copy()
-
-    _summary_target_ids = set(_summary_plan["student_id"].astype(str).str.strip())
-
-    _summary_att_df = load_attendance_log().copy()
-    _summary_skip_df = load_progress_skip_ok().copy()
-    _summary_curr_done = curr_prog[curr_prog.apply(is_progress_task_completed, axis=1)].copy()
-    _summary_kentei_done = kentei_prog[kentei_prog.apply(is_progress_task_completed, axis=1)].copy()
-
-    # d399: 最終確認にサブ課題・タイピングチェックも含める。
-    # サブ課題は、今日の出席登録から日別確認行を同期してから判定する。
-    try:
-        sync_sub_daily_pending_for_date(_summary_att_df, _summary_today)
-    except Exception:
-        pass
-
-    _summary_sub_df = load_sub_daily_check().copy()
-    _summary_typing_df = load_typing_log().copy()
-
-    def _prepare_summary_attendance_kind(attendance_df):
-        if attendance_df is None or attendance_df.empty:
-            return attendance_df
-        _tmp = attendance_df.copy()
-        _tmp["student_id"] = _tmp["student_id"].astype(str).fillna("").str.strip()
-        _tmp["date"] = _tmp["date"].astype(str).fillna("").str.strip()
-        if "kind" in _tmp.columns:
-            _tmp["kind"] = _tmp["kind"].astype(str).fillna("").str.strip().str.lower()
-        return _tmp
-
-    def _summary_attendance_kind(student_id: str) -> str:
-        if _summary_kind_df is None or _summary_kind_df.empty:
-            return ""
-        sid = str(student_id).strip()
-        ds = str(_summary_today)
-        if "kind" not in _summary_kind_df.columns:
-            return ""
-        _hit = _summary_kind_df[
-            (_summary_kind_df["student_id"] == sid) & (_summary_kind_df["date"] == ds)
-        ]
-        if _hit.empty:
-            return ""
-        return str(_hit.iloc[-1]["kind"]).strip().lower()
-
-    _summary_rows = []
-    _summary_kind_df = None
-    if isinstance(_summary_plan, pd.DataFrame) and not _summary_plan.empty:
-        for _sid in (
-            _summary_plan.get("student_id", pd.Series(dtype=str))
-            .fillna("").astype(str).str.strip()
-        ):
-            if not _sid:
-                continue
-            _att_done = is_attendance_done_today(_summary_att_df, _sid, _summary_today)
-            # 出席表はこの要約中に保存しない。判定用の正規化は最初の対象行だけで行う。
-            if _summary_kind_df is None:
-                _summary_kind_df = _prepare_summary_attendance_kind(_summary_att_df)
-            _requires_progress = attendance_requires_progress(
-                _summary_kind_df, _sid, _summary_today, normalized=True
-            )
-            if _att_done and not _requires_progress:
-                _prog_done = True
-            else:
-                _prog_done = bool(
-                    is_progress_done_today(_summary_curr_done, _sid, _summary_today)
-                    or is_progress_done_today(_summary_kentei_done, _sid, _summary_today)
-                    or is_progress_skip_ok_today(_summary_skip_df, _sid, _summary_today)
-                )
-            _summary_rows.append({
-                "student_id": _sid,
-                "出欠完了": bool(_att_done),
-                "進捗完了": bool(_prog_done),
-            })
-
-    _summary_status_df = pd.DataFrame(_summary_rows)
-    if not _summary_status_df.empty:
-        _summary_status_df = _summary_status_df.drop_duplicates(
-            subset=["student_id"], keep="last"
-        )
-        _summary_att_pending = int((~_summary_status_df["出欠完了"]).sum())
-        _summary_prog_pending = int((
-            _summary_status_df["出欠完了"]
-            & ~_summary_status_df["進捗完了"]
-        ).sum())
-    else:
-        _summary_att_pending = 0
-        _summary_prog_pending = 0
-
-    # 保存済み未確認記録は在籍状態で絞らず、要約と確認漏れ一覧で共有する。
-    _summary_sub_pending = pd.DataFrame(columns=SUB_DAILY_CHECK_COLS)
-    _summary_sub_today_pending = 0
-    _summary_sub_overdue_pending = 0
-    if isinstance(_summary_sub_df, pd.DataFrame) and not _summary_sub_df.empty:
-        _sub = _summary_sub_df.copy()
-        for _c in SUB_DAILY_CHECK_COLS:
-            if _c not in _sub.columns:
-                _sub[_c] = ""
-            _sub[_c] = _sub[_c].fillna("").astype(str).str.strip()
-        _summary_sub_pending = feature_running_rows(
-            _sub[_sub["status"].str.lower().eq("pending")], "subtask", "date"
-        )
-        _sub_pending = _summary_sub_pending
-        if not _sub_pending.empty:
-            _summary_sub_today_pending = int(
-                _sub_pending["date"].eq(str(_summary_today)).sum()
-            )
-            _summary_sub_overdue_pending = int(
-                (_sub_pending["date"] < str(_summary_today)).sum()
-            )
-
-    # d399: タイピングは「出席済みなのに done/skip がない」生徒を未入力とする。
-    _summary_typing_today_pending = 0
-    _summary_typing_yesterday_pending = 0
-    if isinstance(_summary_att_df, pd.DataFrame) and not _summary_att_df.empty:
-        _att = _summary_att_df.copy()
-        for _c in ["date", "student_id", "kind"]:
-            if _c not in _att.columns:
-                _att[_c] = ""
-            _att[_c] = _att[_c].fillna("").astype(str).str.strip()
-        _att["kind_norm"] = _att["kind"].map(normalize_attendance_kind_for_lock)
-
-        def _typing_pending_count_for_date(_d) -> int:
-            if is_feature_paused("typing", _d):
-                return 0
-            _ds = str(_d)
-            _ids = (
-                _att[
-                    _att["date"].eq(_ds)
-                    & _att["kind_norm"].isin(["lesson", "selfstudy"])
-                ]["student_id"]
-                .astype(str).str.strip()
-                .drop_duplicates().tolist()
-            )
-            if _d == _summary_today:
-                _ids = [sid for sid in _ids if sid in _summary_target_ids]
-            _count = 0
-            for _sid in _ids:
-                _rec = get_typing_today(_summary_typing_df, _sid, _d)
-                _status = str((_rec or {}).get("status", "")).strip().lower()
-                if _status not in ["done", "skip"]:
-                    _count += 1
-            return _count
-
-        _summary_typing_today_pending = _typing_pending_count_for_date(_summary_today)
-        _summary_typing_yesterday_pending = _typing_pending_count_for_date(
-            _summary_today - dt.timedelta(days=1)
-        )
-
-    _summary_unfinished = (
-        _summary_att_pending
-        + _summary_prog_pending
-        + _summary_sub_today_pending
-        + _summary_typing_today_pending
-    )
-    _summary_carryover = (
-        _summary_sub_overdue_pending
-        + _summary_typing_yesterday_pending
-    )
-
-    if _summary_unfinished == 0 and _summary_carryover == 0:
-        _summary_message = "✅ 今日のタスクはすべて入力済みです"
-    elif _summary_unfinished == 0:
-        _summary_message = (
-            f"✅ 今日の入力は完了しています。"
-            f" ただし前日以前の確認漏れが {_summary_carryover}件あります "
-            f"（サブ {_summary_sub_overdue_pending} / タイピング {_summary_typing_yesterday_pending}）"
-        )
-    else:
-        _summary_message = (
-            f"⚠ 今日の未入力タスクが {_summary_unfinished}件あります "
-            f"（出欠 {_summary_att_pending} / 進捗 {_summary_prog_pending} / "
-            f"サブ {_summary_sub_today_pending} / タイピング {_summary_typing_today_pending}）"
-        )
-        if _summary_carryover > 0:
-            _summary_message += (
-                f"　前日以前の確認漏れ {_summary_carryover}件"
-                f"（サブ {_summary_sub_overdue_pending} / タイピング {_summary_typing_yesterday_pending}）"
-            )
-
+    today = dt.date.today()
+    today_review = build_today_input_review(today, monthly_schedule, sync_subtasks=True)
+    _today_unfinished_ids = today_review.enrolled_ids
+    _today_unfinished_error = today_review.enrollment_error
+    _summary_curr_done = today_review.curr_done
+    _summary_kentei_done = today_review.kentei_done
+    _summary_sub_df = today_review.sub_checks
+    _summary_typing_df = today_review.typing_log
+    _summary_sub_pending = today_review.sub_pending
     if _today_unfinished_error:
-        _summary_message = "⚠ 在籍日付エラーのため、今日の入力状況は集計できません。"
-
-    _summary_sub_other_pending = len(_summary_sub_pending) - _summary_sub_today_pending - _summary_sub_overdue_pending
-    if _summary_sub_other_pending:
-        _summary_message += f"　サブ課題の確認待ち（その他の日付）：{_summary_sub_other_pending}件"
-
-    if attendance_header is not None:
-        with attendance_header[1].popover("今日の入力状況", use_container_width=True):
-            st.markdown(f"**最終確認｜今日の入力状況**\n\n{_summary_message}")
+        st.error(f"今日の未完了・入力状況を作成できません: {_today_unfinished_error}")
+    render_today_input_status(
+        status_columns, today_review.missing_ids, student_names_by_id, _today_unfinished_ids,
+        today_review.message, needs_review=bool(_today_unfinished_error),
+    )
 
     # =========================================================
     # 出席カードと課題候補に使う、本日受験する生徒と級
@@ -8932,12 +8939,6 @@ if page == "閲覧":
             if str(_r.get("student_id", "")).strip()
         }
 
-    # =========================================================
-    # Today schedule (top)
-    # =========================================================
-    today = dt.date.today()
-    
-    
     # ⚠ 検定結果未登録アラート
     # =========================================================
 
@@ -10055,56 +10056,15 @@ if page == "閲覧":
             base_students["is_active"].fillna("").astype(str).str.strip().str.lower().replace("", "true").isin(["true", "1", "yes"])
         ].copy()
 
-    today_view = build_daily_plan_for_date(
-        today,
-        students,
-        student_schedule,
-        monthly_schedule,
-        schedule_overrides,
-        timeslots,
-        include_inactive=True,  # 在籍判定前に現在フラグで除外しない
-    )
-
-    # d387:
-    # 月カレンダーでは取消線表示のためキャンセル行を残しているが、
-    # 「今日の予定」「出席記録」では現在有効な予定だけを対象にする。
-    if isinstance(today_view, pd.DataFrame) and not today_view.empty:
-        _cancel_mask_today = pd.Series(False, index=today_view.index)
-
-        for _c in ["action", "status", "override_status", "reason"]:
-            if _c in today_view.columns:
-                _vals = today_view[_c].fillna("").astype(str).str.strip()
-                _cancel_mask_today = _cancel_mask_today | _vals.isin(
-                    ["キャンセル", "取消", "取消済み", "キャンセル済み", "削除"]
-                )
-
-        for _c in ["cancelled", "is_cancelled"]:
-            if _c in today_view.columns:
-                _vals = today_view[_c]
-                _cancel_mask_today = _cancel_mask_today | _vals.map(
-                    lambda v: (
-                        v is True
-                        or str(v).strip().lower() in ["true", "1", "yes"]
-                    )
-                ).fillna(False)
-
-        today_view = today_view.loc[~_cancel_mask_today].copy()
-
+    today_view = today_review.active_plan
     check_today_student_ids = set()
     if show_today_only and not today_view.empty:
         check_today_student_ids = set(today_view["student_id"].fillna("").astype(str).str.strip()) - {""}
 
-    # 表示対象だけを日付で判定。today_viewは出席・座席等との共有データなので変更しない。
-    today_display_ids = set()
-    today_display_error = ""
-    try:
-        _today_display_mask = student_enrollment_mask(students_enrollment_source, today)
-        today_display_ids = set(
-            students_enrollment_source.loc[_today_display_mask, "student_id"].astype(str).str.strip()
-        )
-    except ValueError as e:
-        today_display_error = str(e)
-        st.error(f"今日の表示を作成できません。在籍日付を確認してください: {e}")
+    today_display_ids = _today_unfinished_ids
+    today_display_error = _today_unfinished_error
+    if today_display_error:
+        st.error(f"今日の表示を作成できません。在籍日付を確認してください: {today_display_error}")
 
     # 表示用ヒントは今回の候補だけで再構築し、前回値を持ち越さない。
     _today_task_hint_map = {}
@@ -10115,10 +10075,6 @@ if page == "閲覧":
     if today_view.empty:
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
-        if attendance_header is not None:
-            render_attendance_missing_progress(
-                attendance_header[0], (), {}, enrollment_error=bool(today_display_error or _today_unfinished_error),
-            )
         if is_attendance_input and not today_display_error:
             st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
     else:
@@ -11321,6 +11277,7 @@ if page == "閲覧":
         # ✅ 出席ログ（授業/自習）: 予定ではなく実績を記録
         #    → 作業完了管理寄り（未確認を先に表示）
         # =====================================================
+        missing_progress_set = set(today_review.missing_ids)
         attendance_section = (
             st.expander("✅ 出席記録（授業/自習）", expanded=True)
             if is_attendance_input else st.container()
@@ -11353,34 +11310,6 @@ if page == "閲覧":
 
             att_df = load_attendance_log()
 
-            curr_prog_df = safe_read_csv(
-                CURRICULUM_PROGRESS_CSV,
-                required_cols=["student_id", "done_date"],
-                stop_on_missing=False,
-                text_columns=("student_id",),
-            )
-            curr_prog_df = sanitize_df(curr_prog_df)
-            kentei_prog_df = safe_read_csv(
-                KENTEI_PROGRESS_CSV,
-                required_cols=["student_id", "done_date"],
-                stop_on_missing=False,
-                text_columns=("student_id",),
-            )
-            kentei_prog_df = sanitize_df(kentei_prog_df)
-
-            prog_skip_df = load_progress_skip_ok().copy()
-            
-            prog_skip_today_ids = set()
-
-            if not prog_skip_df.empty and {"student_id", "date"}.issubset(prog_skip_df.columns):
-                prog_skip_today = prog_skip_df[
-                    prog_skip_df["date"].astype(str).str.strip() == str(today)
-                ].copy()
-
-                prog_skip_today_ids = set(
-                    prog_skip_today["student_id"].astype(str).str.strip().tolist()
-                )
-
             # 今日の予定に出ている生徒（重複除去・表示順維持）
             ids_in_today = []
             if "student_id" in today_view.columns:
@@ -11393,10 +11322,6 @@ if page == "閲覧":
             if not ids_in_today:
                 if is_attendance_input:
                     st.info("今日の予定の生徒が見つからないため、出席記録は表示できません。")
-                if attendance_header is not None:
-                    render_attendance_missing_progress(
-                        attendance_header[0], (), {}, enrollment_error=bool(today_display_error or _today_unfinished_error),
-                    )
             else:
                 # id -> name
                 name_map = {}
@@ -11463,13 +11388,6 @@ if page == "閲覧":
                 done_ids = []
                 rec_map = {}
 
-                # 要約・未完了と同じ、完了フラグを満たす今日の進捗を使用する。
-                prog_today_ids = {
-                    sid for sid in ids_in_today
-                    if (is_progress_done_today(curr_done_df, sid, today)
-                        or is_progress_done_today(kentei_done_df, sid, today))
-                }
-
                 if today_display_error:
                     st.error(
                         "今日の出席入力候補を作成できません。在籍日付を確認してください: "
@@ -11527,14 +11445,8 @@ if page == "閲覧":
                 if is_attendance_input and pending_ids:
                     st.error(f"🚨 出欠未登録：{len(pending_ids)}件あります")
 
-                # 授業実績のある生徒だけ進捗を要求する（自習のみは不要）。
-                missing_progress_ids = [
-                    sid for sid in done_ids
-                    if (sid not in prog_today_ids)
-                    and (sid not in prog_skip_today_ids)
-                    and attendance_requires_progress(att_df, sid, today)
-                ]
-                
+                missing_progress_ids = [sid for sid in done_ids if sid in missing_progress_set]
+
                 pending_count = len(pending_ids)
                 missing_count = len(missing_progress_ids)
                 unfinished_count = pending_count + missing_count
@@ -11570,12 +11482,6 @@ if page == "閲覧":
                     
                     today_view.drop(columns=["_pending_mark", "_missing_mark"], errors="ignore", inplace=True)
 
-                if attendance_header is not None:
-                    render_attendance_missing_progress(
-                        attendance_header[0], missing_progress_ids, name_map,
-                        enrollment_error=bool(today_display_error or _today_unfinished_error),
-                    )
-                                
                 if is_daily_input and daily_input_mode == "出席登録":
                     prep_seat_ids = {
                         sid for sid in today_display_ids
@@ -21326,6 +21232,7 @@ elif page == "管理（入力）":
     # 🗓️ 月スケジュール（monthly_schedule.csv）
     # ---------------------------
     if admin_section == "🗓️ 月スケジュール":
+        saved_monthly_schedule = monthly_schedule
         st.subheader("🗓️ 月スケジュール")
         if monthly_schedule_save_feedback is not None:
             save_succeeded, save_message = monthly_schedule_save_feedback
@@ -21438,7 +21345,9 @@ elif page == "管理（入力）":
                 ),
             )
 
-        render_app_navigation("座席" if monthly_view_mode == "🪑 今日の座席" else "カレンダー" if monthly_view_mode == "📅 編集" else None)
+        status_columns = render_app_navigation("座席" if monthly_view_mode == "🪑 今日の座席" else "カレンダー")
+        if monthly_view_mode != "📅 編集":
+            render_admin_today_input_status(status_columns, today_for_month, saved_monthly_schedule)
 
         if monthly_view_mode in ("📅 編集", "⚙ 生成"):
             confirmation = load_monthly_schedule_confirmation()
@@ -23065,6 +22974,9 @@ elif page == "管理（入力）":
                 # d206: 出席済みの予定は、月カレンダー上で誤操作しにくいように軽くロックする。
                 # 完全ロックではなく、各所の「修正モード」で解除できる。
                 monthly_attendance = load_attendance_log()
+                render_admin_today_input_status(
+                    status_columns, today_for_month, saved_monthly_schedule, attendance=monthly_attendance,
+                )
                 monthly_attended_keys = build_attended_student_date_keys(monthly_attendance)
 
                 # =====================================================

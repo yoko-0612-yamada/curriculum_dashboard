@@ -50,7 +50,7 @@ class RequirementUiTests(unittest.TestCase):
         # Observe local results in the isolated app, without changing their logic.
         src=f.app.read_text().replace('    overdue_df = pd.DataFrame(overdue_rows)',
             '    st.session_state["audit_unfinished"] = (today_rows, overdue_rows)\n'
-            '    st.session_state["audit_summary"] = _summary_message\n'
+            '    st.session_state["audit_summary"] = today_review.message\n'
             '    overdue_df = pd.DataFrame(overdue_rows)',1)
         src=src.replace('                pending_count = len(pending_ids)',
             '                st.session_state["audit_missing"] = missing_progress_ids\n                pending_count = len(pending_ids)',1)

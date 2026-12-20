@@ -36,7 +36,7 @@ class InputModeTests(unittest.TestCase):
         self.assertFalse(any(str(w.key).startswith('att_kind_') for w in self.at.selectbox))
         self.assertTrue(any('検定結果未登録' in w.value for w in self.at.warning))
         self.assertFalse(any('今日の未完了タスク' in w.value for w in self.at.warning))
-        self.assertFalse(any('最終確認｜今日の入力状況' in m.value for m in self.at.markdown))
+        self.assertTrue(any('最終確認｜今日の入力状況' in m.value for m in self.at.markdown))
         self.assertTrue(any(str(b.key).startswith('typing_done_') for b in self.at.button))
         hints=dict(self.at.session_state['today_task_hint_map'])
         self.nav('出席')
