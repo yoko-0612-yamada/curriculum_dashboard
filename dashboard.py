@@ -1114,6 +1114,7 @@ app_navigation_container = st.container(key="app_navigation")
 # =========================================================
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
+GOAL_PLANS_FILE = DATA_DIR / "goal_plans.json"
 
 # =========================================================
 # 🎓 検定 合格結果（kentei_results.csv）: v6.5 B方式（シンプル運用）
@@ -2875,6 +2876,60 @@ def calendar_effective_rows(history_df, students_df):
         ids = set(students_df.loc[mask, "student_id"].astype(str).str.strip())
         keep.loc[rows.index] = rows["student_id"].astype(str).str.strip().isin(ids)
     return active.loc[keep].copy()
+
+
+def goal_lesson_capacity(student_id, start, deadline, students_df, monthly_df, overrides_df, timeslots_df):
+    from goal_plan import remaining_lessons
+
+    student_rows = students_df.loc[students_df["student_id"].fillna("").astype(str).str.strip().eq(student_id)]
+    if len(student_rows) != 1:
+        raise ValueError("対象生徒を特定できません。")
+    student = student_rows.iloc[0]
+    # Validate explicitly stored enrollment dates before using a contract estimate.
+    student_is_enrolled_on(student, start)
+    joined = _student_enrollment_date(student.get("join_date", ""), "入会日")
+    left = _student_enrollment_date(student.get("leave_date", ""), "退会日")
+    if joined is not None:
+        start = max(start, joined)
+    if left is not None:
+        deadline = min(deadline, left)
+    if deadline < start or (left is None and not student_is_enrolled_on(student, start)):
+        return remaining_lessons(student_id, start, start - dt.timedelta(days=1), [])
+    confirmation = load_monthly_schedule_confirmation()
+    monthly = monthly_df.loc[monthly_df["student_id"].eq(student_id)]
+    overrides = overrides_df.loc[overrides_df["student_id"].eq(student_id)]
+    registered_days = sorted({
+        day for day in set(monthly["date"]) | set(overrides["date"])
+        if isinstance(day, str) and start.isoformat() <= day <= deadline.isoformat()
+    })
+    resolved = resolve_schedule_override_history(overrides)
+    rows = []
+    if registered_days:
+        # Resolve just the registered days, using the same rules as the calendar.
+        # Empty weekly input keeps unregistered fixed slots out of this count.
+        prepared_inputs = _prepare_daily_plan_inputs(student_rows, timeslots_df, include_inactive=True)
+        active_month = ""
+        prepared = {}
+        empty_weekly = pd.DataFrame()
+        for day in registered_days:
+            target = dt.date.fromisoformat(day)
+            month = day[:7]
+            if month != active_month:
+                first = target.replace(day=1)
+                last = target.replace(day=cal.monthrange(target.year, target.month)[1])
+                prepared = prepare_monthly_calendar_days(first, last, monthly, resolved, confirmation)
+                active_month = month
+            view = build_daily_plan_for_date(
+                target, student_rows, empty_weekly, monthly, overrides, timeslots_df,
+                include_inactive=True, prepared_calendar_day=prepared[day],
+                prepared_calendar_inputs=prepared_inputs,
+            )
+            rows.extend(_active_plan_rows(view).to_dict("records"))
+    return remaining_lessons(
+        student_id, start, deadline, rows,
+        confirmed_months=confirmation["confirmed_months"], confirmed_dates=confirmation["confirmed_dates"],
+        monthly_contract=student.get("number_of_times", ""), normalize_slot=normalize_slot,
+    )
 
 
 def monthly_count_plan(year, month, students_df, monthly_df, overrides_df, timeslots_df,
@@ -9024,6 +9079,33 @@ if page == "閲覧":
     current_per_student = build_current_per_student(log_all)
 
     today = dt.date.today()
+    _goal_owns_next_task = False
+    if is_progress_input and selected_student_id:
+        from goal_plan_ui import build_goal_catalog, render_student_goal
+
+        def _goal_catalog():
+            active_courses = curr_courses.loc[
+                curr_courses["is_active"].fillna("").astype(str).str.strip().str.lower()
+                .isin(("", "true", "1", "yes"))
+            ] if "is_active" in curr_courses else curr_courses
+            active_tasks = curr_tasks.loc[
+                active_curriculum_task_mask(curr_tasks)
+                & curr_tasks.get("course_id", pd.Series("", index=curr_tasks.index)).isin(
+                    active_courses.get("course_id", pd.Series(dtype=str))
+                )
+            ]
+            return build_goal_catalog(active_tasks, kentei_tasks, active_courses)
+
+        def _goal_capacity(sid, start, deadline):
+            return goal_lesson_capacity(sid, start, deadline, students_enrollment_source,
+                                        monthly_schedule, schedule_overrides, timeslots)
+
+        _goal_owns_next_task = render_student_goal(
+            GOAL_PLANS_FILE, selected_student_id, student_labels_by_id[selected_student_id], today,
+            load_catalog=_goal_catalog, curriculum_progress=curr_prog, kentei_progress=kentei_prog,
+            progress_available=curr_prog_available and kentei_prog_available, count_lessons=_goal_capacity,
+        )
+
     if is_attendance_input:
         # 行の開閉で消える入力欄の状態を、出席画面内だけ保持する。
         attendance_input_prefixes = tuple(f"{name}_{today}_" for name in (
@@ -10757,7 +10839,7 @@ if page == "閲覧":
                         _today_hint_text = task_hint
 
                 if _today_hint_text:
-                    if _show_progress_hint:
+                    if _show_progress_hint and (not _goal_owns_next_task or sid in today_exam_ids or _candidate_is_selfstudy):
                         st.caption(f"今日やる候補：{_today_hint_text}")
 
                     # d394:
@@ -18513,7 +18595,10 @@ elif page == "管理（入力）":
         except Exception:
             _student_name_map_kt = {}
 
+        from goal_plan_ui import build_goal_catalog, render_goal_priority
+
         st.markdown("### 現在の検定課題")
+        render_goal_priority(GOAL_PLANS_FILE, "kentei", lambda: build_goal_catalog(pd.DataFrame(), kentei_tasks, curr_courses))
         if _kt.empty:
             st.info("検定課題はまだ登録されていません。")
         else:
@@ -20824,6 +20909,11 @@ elif page == "管理（入力）":
                 return f"{_tid} | order {_order} | {_name}"
             return f"（task_id未設定） | order {_order} | {_name}"
 
+        from goal_plan_ui import build_goal_catalog, render_goal_priority
+
+        render_goal_priority(GOAL_PLANS_FILE, "curriculum", lambda: build_goal_catalog(
+            curr_tasks.loc[active_curriculum_task_mask(curr_tasks)], pd.DataFrame(), curr_courses,
+        ))
         _blank_task_name_count = int((tasks["task_name"].astype(str).str.strip() == "").sum()) if not tasks.empty else 0
         if _blank_task_name_count:
             st.warning(f"task_name が空の課題が {_blank_task_name_count} 件あります。CSVを整理するか、この画面から課題名を入れてください。")
