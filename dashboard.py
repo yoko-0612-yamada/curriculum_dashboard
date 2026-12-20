@@ -8087,6 +8087,12 @@ def render_integrated_seat_view(monthly_schedule, *, resolved_overrides_df=None)
         background: var(--background-color, white);
         padding-bottom: 8px;
     }
+    /* 空の末尾要素が作っていた行間を、編集できる席だけに残す。 */
+    .st-key-seat_grid_scroll [data-testid="stColumn"] [data-testid="stVerticalBlock"]:has(
+        > [data-testid="stElementContainer"] [data-testid="stSelectbox"]
+    ) {
+        padding-bottom: 16px;
+    }
     </style>
     """, unsafe_allow_html=True)
     with st.container(height=500, border=False, key="seat_grid_scroll"):
@@ -8282,10 +8288,6 @@ def render_integrated_seat_view(monthly_schedule, *, resolved_overrides_df=None)
                             f"<span style='color:#00a6d6; font-weight:700;'>● {selected_label}</span>",
                             unsafe_allow_html=True,
                         )
-
-
-                    st.markdown("</div>", unsafe_allow_html=True)
-
 
 
                 if selected_sid:
