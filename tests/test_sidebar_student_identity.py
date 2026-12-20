@@ -48,12 +48,14 @@ class SidebarStudentIdentityTests(unittest.TestCase):
         self.assertEqual(attendance["student_id"].tolist(), ["2"])
 
         self.app.selectbox(key="curr_state_2_DEMO_C01_DEMO_T01").set_value("完了").run()
-        next(button for button in self.app.button if button.label == "💾 保存（カリキュラム課題）").click().run()
+        next(button for button in self.app.button if button.label == "💾 保存して出席へ戻る（カリキュラム課題）").click().run()
         self.assert_no_exception()
+        self.assertEqual(self.app.button(key="app_nav_出席").proto.type, "primary")
         curriculum = pd.read_csv(self.fixture.data / "curriculum_progress.csv", dtype=str)
         self.assertEqual(curriculum.loc[curriculum["is_done"] == "true", "student_id"].tolist(), ["2"])
         self.assertNotIn("002", curriculum["student_id"].tolist())
 
+        self.app.button(key="app_nav_進捗").click().run()
         self.app.radio(key="view_mode_trial").set_value("検定課題").run()
         self.app.sidebar.selectbox(key="sidebar_student").set_value("同名生徒（架空）（002）").run()
         self.app.selectbox(key="kentei_state_002_4_DEMO_K01").set_value("完了").run()

@@ -706,6 +706,7 @@ def navigate_app(destination):
     for key in ("pending_page", "pending_input_mode", "sidebar_view_mode", "pending_admin_section"):
         state.pop(key, None)
     state.pop("direct_seat_view", None)
+    state.pop("attendance_progress_entry", None)
     if destination in ("出席", "進捗", "確認"):
         state["pending_page"] = "閲覧"
         state["view_mode_group"] = "たまに見る：確認・一覧" if destination == "確認" else "毎日使う：進捗登録"
@@ -797,6 +798,28 @@ def open_student_progress(student_id, show_inactive):
         st.session_state["include_inactive"] = True
 
 
+def open_attendance_student_progress(student_id, day, attendance_kind="lesson"):
+    # 出席一覧の生徒絞り込みを、進捗登録から戻るときに復元する。
+    previous_student_id = st.session_state.get("_sidebar_selected_student_id", "")
+    open_student_progress(student_id, False)
+    if attendance_kind == "lesson":
+        st.session_state["attendance_progress_entry"] = (day, student_id, previous_student_id)
+    if attendance_kind != "selfstudy":
+        try:
+            exam_practice = is_kentei_training_active(student_id) or has_unpassed_kentei_exam_schedule(
+                student_id, kentei_exam,
+            )
+        except Exception:
+            exam_practice = False
+        st.session_state["sidebar_view_mode"] = "検定課題" if exam_practice else "カリキュラム課題"
+
+
+def return_to_attendance_after_progress(entry):
+    if entry is not None:
+        navigate_app("出席")
+        st.session_state["pending_sidebar_student_id"] = entry[2]
+
+
 def render_today_input_status(columns, missing_ids, names, enrolled_ids, message, *, needs_review):
     label = "進捗未登録 要確認" if needs_review else f"進捗未登録 {len(missing_ids)}件"
     # 旧版の popover API でも表示できるよう、開閉用の引数は使わない。
@@ -859,6 +882,8 @@ page = st.sidebar.radio(
 
 # radioの選択を内部状態に反映
 st.session_state.page_state = page
+if page != "閲覧":
+    st.session_state.pop("attendance_progress_entry", None)
 admin_mode = (page == "管理（入力）")
 
 if not admin_mode:
@@ -8859,6 +8884,16 @@ if page == "閲覧":
     current_per_student = build_current_per_student(log_all)
 
     today = dt.date.today()
+    attendance_progress_entry = st.session_state.get("attendance_progress_entry")
+    if attendance_progress_entry is not None and (
+        not is_progress_input or attendance_progress_entry[:2] != (today, selected_student_id)
+    ):
+        st.session_state.pop("attendance_progress_entry")
+        attendance_progress_entry = None
+    if attendance_progress_entry is not None:
+        for key in (f"att_show_done_{today}", f"att_open_after_save_{today}"):
+            if key in st.session_state:
+                st.session_state[key] = st.session_state[key]
     today_review = build_today_input_review(today, monthly_schedule, sync_subtasks=True)
     _today_unfinished_ids = today_review.enrolled_ids
     _today_unfinished_error = today_review.enrollment_error
@@ -9666,7 +9701,7 @@ if page == "閲覧":
             if not (curr_prog_available and kentei_prog_available):
                 st.error("進捗記録を読み込めないため、進捗なしを登録できません。")
             elif st.button(
-                "進捗なしで完了",
+                "進捗なしで完了して出席へ戻る" if attendance_progress_entry else "進捗なしで完了",
                 key=f"today_no_progress_{today}_{_skip_sid}",
                 help="選択中の生徒について、今日の進捗入力が不要であることを保存します。",
             ):
@@ -9696,6 +9731,7 @@ if page == "閲覧":
                             note="進捗登録画面から進捗なしで完了",
                         )
                         save_progress_skip_ok(_skip_latest)
+                        return_to_attendance_after_progress(attendance_progress_entry)
                         st.rerun()
                 except Exception as exc:
                     st.error(f"進捗なしを保存できませんでした：{exc}")
@@ -10118,10 +10154,14 @@ if page == "閲覧":
             for sid in student_ids_today
         }
         today_view["出欠完了"] = today_view["student_id"].map(attendance_done_by_id)
+        attendance_today = att_df_for_status.loc[att_df_for_status["date"].eq(str(today))]
+        lesson_ids_today = set(attendance_today.loc[
+            attendance_today["kind"].map(normalize_attendance_kind_for_lock).eq("lesson"), "student_id"
+        ])
 
         def calc_today_progress_done(sid: str) -> bool:
             # 最後の実績ではなく、同日の授業実績の有無を見る。
-            if attendance_done_by_id[sid] and not attendance_requires_progress(att_df_for_status, sid, today):
+            if attendance_done_by_id[sid] and sid not in lesson_ids_today:
                 return True
 
 
@@ -11263,7 +11303,7 @@ if page == "閲覧":
         with attendance_section:
             if is_attendance_input:
                 st.caption("授業・自習・欠席を選び、「出欠を保存／更新」で保存します。確認済みの記録も同じ方法で上書きできます。")
-                st.caption("進捗が無い場合は、上部の「進捗」から「進捗なしで完了」を選べます。")
+                st.caption("出欠を保存した生徒は「今日の授業の進捗」から開けます。課題を記録しない日も、進捗画面で確認済みにできます。")
 
             _prep_flash = st.session_state.pop("preparation_flash", "")
             if _prep_flash:
@@ -11491,6 +11531,21 @@ if page == "閲覧":
                         key=f"att_open_after_save_{today}",
                         help="通常OFF推奨。ONにすると、出欠登録後にその生徒の課題画面へ寄せます。",
                     )
+
+                    # 保存済み出欠の編集カードを閉じていても、進捗の入口と印は一覧に出す。
+                    lesson_students = [sid for sid in done_ids if sid in lesson_ids_today]
+                    if lesson_students:
+                        st.markdown("**今日の授業の進捗**")
+                        for sid in lesson_students:
+                            label = student_labels_by_id.get(sid, sid)
+                            badge = "｜✅ 進捗確認済み" if progress_done_by_id.get(sid) else ""
+                            st.button(
+                                f"{label}{badge}｜進捗を開く",
+                                key=f"att_progress_open_{today}_{sid}",
+                                on_click=open_attendance_student_progress,
+                                args=(sid, today),
+                                disabled=sid not in _sidebar_choices_by_id,
+                            )
 
                     st.markdown(f"**未確認：{len(pending_ids)}件**")
                     target_ids = pending_ids if not show_done else (pending_ids + done_ids)
@@ -11874,20 +11929,7 @@ if page == "閲覧":
                                             st.success("出欠記録を上書き保存しました。")
 
                                         if open_after_attendance_save:
-                                            st.session_state["pending_sidebar_student_id"] = sid
-                                            st.session_state["pending_input_mode"] = "進捗登録"
-
-                                            # d299:
-                                            # 自動ジャンプをONにした時だけ、検定/通常課題の寄せ先判定を行う。
-                                            try:
-                                                _picked_kind_for_view = str(save_kind).strip().lower()
-                                                if _picked_kind_for_view not in ["selfstudy", "self", "自習"]:
-                                                    if is_kentei_training_active(sid) or has_unpassed_kentei_exam_schedule(sid, kentei_exam):
-                                                        st.session_state["sidebar_view_mode"] = "検定課題"
-                                                    else:
-                                                        st.session_state["sidebar_view_mode"] = "カリキュラム課題"
-                                            except Exception:
-                                                st.session_state["sidebar_view_mode"] = "カリキュラム課題"
+                                            open_attendance_student_progress(sid, today, save_kind)
 
                                         st.rerun()
 
@@ -13906,7 +13948,11 @@ if page == "閲覧":
                                 "recorded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S") if completed else "",
                             })
 
-                        if st.button("💾 保存（カリキュラム課題）", disabled=not has_visible_task):
+                        save_label = (
+                            "💾 保存して出席へ戻る（カリキュラム課題）" if attendance_progress_entry
+                            else "💾 保存（カリキュラム課題）"
+                        )
+                        if st.button(save_label, disabled=not has_visible_task):
                             if not updated_rows:
                                 st.info("変更はありません。")
                             else:
@@ -13928,6 +13974,7 @@ if page == "閲覧":
                                     st.session_state.pop(f"{_k}__source_default", None)
 
                                 st.success("保存しました。")
+                                return_to_attendance_after_progress(attendance_progress_entry)
                                 st.rerun()
 
                         if is_locked_done_tasks:
@@ -14449,7 +14496,10 @@ if page == "閲覧":
                     "done_date": dt.date.today().isoformat() if completed else "",
                 })
 
-            if st.button("💾 保存（検定課題）", disabled=is_locked or not has_visible_task):
+            save_label = (
+                "💾 保存して出席へ戻る（検定課題）" if attendance_progress_entry else "💾 保存（検定課題）"
+            )
+            if st.button(save_label, disabled=is_locked or not has_visible_task):
                 if not updated:
                     st.info("変更はありません。")
                 else:
@@ -14461,6 +14511,7 @@ if page == "閲覧":
                         st.error("検定課題の進捗を保存できませんでした。内容を確認して再試行してください。")
                         st.stop()
                     st.success("保存しました。")
+                    return_to_attendance_after_progress(attendance_progress_entry)
                     st.rerun()
 
             # =========================================================
