@@ -7985,47 +7985,30 @@ def render_integrated_seat_view(monthly_schedule):
             if sid:
                 grid_options.append((sid, name if name else sid))
 
-    grid_student_ids = [x[0] for x in grid_options]
-    grid_student_labels = {sid: label for sid, label in grid_options}
+    grid_student_labels = dict(grid_options)
 
-    # d255:
-    # コマ別候補を作るための元リスト。
-    # ここには「今日来る予定の全候補」または「全在籍生徒も含めた候補」が入る。
-    grid_all_candidate_ids = list(grid_student_ids)
+    def build_base_seat_options(slot=None):
+        """共通候補の順序を保ち、同じ画面更新内の席で共有する。"""
+        if slot is None:
+            return tuple(grid_student_labels)
+        planned_ids = tuple(
+            sid for sid in grid_slot_student_ids_map.get(slot, ())
+            if sid in _seat_page_active_ids and sid in grid_student_labels
+        )
+        return tuple(dict.fromkeys(("", "__RESERVED__", *planned_ids)))
 
-    def build_seat_options_for_slot(slot_value, current_sid_value="", saved_sid_value=""):
-        """
-        通常はそのコマの予定生徒だけを候補に出す。
-        ただし、空席・使用予定・保存済み/選択中の生徒は必ず候補に残す。
-        """
-        slot_value = normalize_slot(slot_value)
-        current_sid_value = str(current_sid_value or "").strip()
-        saved_sid_value = str(saved_sid_value or "").strip()
+    shared_seat_options = (
+        build_base_seat_options()
+        if include_all_slots_for_grid or include_all_active_for_grid else None
+    )
 
-        if include_all_slots_for_grid or include_all_active_for_grid:
-            base_ids = list(grid_all_candidate_ids)
-        else:
-            slot_ids = grid_slot_student_ids_map.get(slot_value, [])
-            base_ids = ["", "__RESERVED__"]
-            for _sid in slot_ids:
-                _sid = str(_sid).strip()
-                if _sid in _seat_page_active_ids and _sid in grid_student_labels and _sid not in base_ids:
-                    base_ids.append(_sid)
-
-        for _sid in [saved_sid_value, current_sid_value]:
-            _sid = str(_sid).strip()
-            if _sid in _seat_page_active_ids and _sid in grid_student_labels and _sid not in base_ids:
-                base_ids.append(_sid)
-
-        ordered = []
-        for _sid in ["", "__RESERVED__"]:
-            if _sid in base_ids and _sid not in ordered:
-                ordered.append(_sid)
-        for _sid in base_ids:
-            if _sid not in ordered:
-                ordered.append(_sid)
-
-        return ordered
+    def seat_options_with_assignment(base_ids, saved_sid, current_sid):
+        # 予定外でも、この席の保存済み・選択中の生徒は候補に残す。
+        if saved_sid in _seat_page_active_ids and saved_sid in grid_student_labels and saved_sid not in base_ids:
+            base_ids += (saved_sid,)
+        if current_sid in _seat_page_active_ids and current_sid in grid_student_labels and current_sid not in base_ids:
+            base_ids += (current_sid,)
+        return base_ids
 
     # 既存の座席登録を初期値として読む
     existing_grid = {}
@@ -8216,7 +8199,9 @@ def render_integrated_seat_view(monthly_schedule):
                 st.markdown(f"**{slot}コマ（{slot_count}人 / 5席）**")
 
             selected_in_slot = []
-
+            base_seat_options = (
+                shared_seat_options if shared_seat_options is not None else build_base_seat_options(slot)
+            )
 
             for i, seat_no in enumerate(seat_cols, start=1):
                 widget_key = f"seat_grid_{today}_{slot}_{seat_no}"
@@ -8235,11 +8220,7 @@ def render_integrated_seat_view(monthly_schedule):
                     with cols[i]:
                         st.caption(f"{student_name_map.get(saved_sid, saved_sid)}（在籍対象外・保存済み配置を保持）")
                     continue
-                slot_candidate_ids = build_seat_options_for_slot(
-                    slot_value=slot,
-                    current_sid_value=current_sid,
-                    saved_sid_value=saved_sid,
-                )
+                slot_candidate_ids = seat_options_with_assignment(base_seat_options, saved_sid, current_sid)
                 default_index = slot_candidate_ids.index(current_sid) if current_sid in slot_candidate_ids else 0
 
 
