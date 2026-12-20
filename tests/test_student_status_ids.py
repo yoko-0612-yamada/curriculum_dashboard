@@ -99,6 +99,12 @@ class StudentStatusUiTests(unittest.TestCase):
         at.run()
         self.assertFalse(at.exception, [error.message for error in at.exception])
         keys = {button.key for button in at.button}
+        self.assertIn(f"att_details_{today}_002", keys)
+        self.assertNotIn(f"att_details_{today}_2", keys)
+        self.assertNotIn(f"att_save_{today}_002", keys)
+        at.button(key=f"att_details_{today}_002").click().run()
+        self.assertFalse(at.exception, [error.message for error in at.exception])
+        keys = {button.key for button in at.button}
         self.assertIn(f"att_save_{today}_002", keys)
         self.assertNotIn(f"att_save_{today}_2", keys)
 

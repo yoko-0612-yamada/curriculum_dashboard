@@ -707,6 +707,7 @@ def navigate_app(destination):
         state.pop(key, None)
     state.pop("direct_seat_view", None)
     state.pop("attendance_progress_entry", None)
+    state.pop("attendance_open_details", None)
     if destination in ("出席", "進捗", "確認"):
         state["pending_page"] = "閲覧"
         state["view_mode_group"] = "たまに見る：確認・一覧" if destination == "確認" else "毎日使う：進捗登録"
@@ -818,6 +819,68 @@ def return_to_attendance_after_progress(entry):
     if entry is not None:
         navigate_app("出席")
         st.session_state["pending_sidebar_student_id"] = entry[2]
+
+
+def toggle_attendance_details(day, student_id):
+    if st.session_state.get("attendance_open_details") == (day, student_id):
+        st.session_state.pop("attendance_open_details")
+    else:
+        st.session_state["attendance_open_details"] = (day, student_id)
+
+
+def saved_absence_ids_for_day(attendance, day):
+    dates = attendance["date"]
+    # 旧表記の日付は振替画面と同じく日付として比較する。確定済みの出欠だけで判定する。
+    other_dates = dates.loc[~dates.str.fullmatch(r"\d{4}-\d{2}-\d{2}")].unique()
+    today_labels = {str(day)}
+    today_labels.update(value for value in other_dates if _attendance_lock_date_str(value) == str(day))
+    saved_today = attendance.loc[dates.isin(today_labels)].drop_duplicates("student_id", keep="last")
+    return dict.fromkeys(saved_today.loc[
+        saved_today["kind"].map(normalize_attendance_kind_for_lock).eq("absence")
+        & saved_today["student_id"].ne(""), "student_id"
+    ])
+
+
+def open_attendance_row_makeup(day, student_id):
+    from absence_makeup_ui import open_absence_makeup_for_student
+
+    st.session_state.pop("attendance_open_details", None)
+    open_absence_makeup_for_student(day, student_id)
+
+
+def render_attendance_student_row(
+    day, student_id, label, summary, *, editable=False, can_make_up=False, progress=None,
+):
+    from absence_makeup_ui import absence_makeup_opened_from
+
+    expanded = editable and st.session_state.get("attendance_open_details") == (day, student_id)
+    with st.container(key=f"att_row_{day}_{student_id}"):
+        info, actions, details = st.columns([4, 1, 1])
+        badge = "　✅ 進捗確認済み" if progress and progress[0] else ""
+        info.markdown(f"**{label}**{badge}　{summary}")
+        if can_make_up:
+            actions.button(
+                "振替を開く", key=f"att_makeup_open_{day}_{student_id}",
+                on_click=open_attendance_row_makeup, args=(day, student_id),
+            )
+        elif progress is not None:
+            actions.button(
+                "進捗を開く", key=f"att_progress_open_{day}_{student_id}",
+                on_click=open_attendance_student_progress, args=(student_id, day),
+                disabled=not progress[1],
+            )
+        if editable:
+            details.button(
+                "閉じる" if expanded else "準備・出欠を開く",
+                key=f"att_details_{day}_{student_id}", on_click=toggle_attendance_details,
+                args=(day, student_id),
+            )
+        editor = st.container() if expanded else None
+        makeup = (
+            st.container(key=f"att_makeup_panel_{day}_{student_id}")
+            if can_make_up and absence_makeup_opened_from(day, student_id) else None
+        )
+    return editor, makeup
 
 
 def render_today_input_status(columns, missing_ids, names, enrolled_ids, message, *, needs_review):
@@ -8621,23 +8684,28 @@ if page == "閲覧":
         from absence_makeup import AbsenceMakeup
         from absence_makeup_ui import render_absence_makeup
 
-        _absence_makeup_today = dt.date.today()
-        render_absence_makeup(
-            _absence_makeup_today,
-            lambda: AbsenceMakeup(
-                data_dir=DATA_DIR,
-                today=_absence_makeup_today,
-                normalize_slot=normalize_slot,
-                normalize_action=normalize_action_value,
-                resolve_overrides=resolve_schedule_override_history,
-                build_plan=build_daily_plan_for_date,
-                active_plan=_active_plan_rows,
-                prepare_days=prepare_monthly_calendar_days,
-                validate_destination=validate_schedule_destination,
-                publish=save_classroom_csv_batch,
-            ),
-            blocked=bool(st.session_state.get(monthly_dirty_key, False)),
-        )
+        absence_makeup_controls = st.container()
+        absence_makeup_content = None
+
+        def show_attendance_makeup(day, content):
+            with absence_makeup_controls:
+                render_absence_makeup(
+                    day,
+                    lambda: AbsenceMakeup(
+                        data_dir=DATA_DIR,
+                        today=day,
+                        normalize_slot=normalize_slot,
+                        normalize_action=normalize_action_value,
+                        resolve_overrides=resolve_schedule_override_history,
+                        build_plan=build_daily_plan_for_date,
+                        active_plan=_active_plan_rows,
+                        prepare_days=prepare_monthly_calendar_days,
+                        validate_destination=validate_schedule_destination,
+                        publish=save_classroom_csv_batch,
+                    ),
+                    blocked=bool(st.session_state.get(monthly_dirty_key, False)),
+                    content=content,
+                )
     else:
         view_options = daily_view_options if is_progress_input else check_view_options
         if st.session_state.get("view_mode_trial") not in view_options:
@@ -8884,6 +8952,17 @@ if page == "閲覧":
     current_per_student = build_current_per_student(log_all)
 
     today = dt.date.today()
+    if is_attendance_input:
+        # 行の開閉で消える入力欄の状態を、出席画面内だけ保持する。
+        attendance_input_prefixes = tuple(f"{name}_{today}_" for name in (
+            "att_kind", "att_lesson_count_d410", "att_count_mismatch_confirm_d410", "att_memo",
+            "prep_done", "prep_seat",
+        ))
+        for _attendance_input_key in list(st.session_state):
+            if _attendance_input_key.startswith(attendance_input_prefixes):
+                st.session_state[_attendance_input_key] = st.session_state[_attendance_input_key]
+    else:
+        st.session_state.pop("attendance_open_details", None)
     attendance_progress_entry = st.session_state.get("attendance_progress_entry")
     if attendance_progress_entry is not None and (
         not is_progress_input or attendance_progress_entry[:2] != (today, selected_student_id)
@@ -8891,9 +8970,9 @@ if page == "閲覧":
         st.session_state.pop("attendance_progress_entry")
         attendance_progress_entry = None
     if attendance_progress_entry is not None:
-        for key in (f"att_show_done_{today}", f"att_open_after_save_{today}"):
-            if key in st.session_state:
-                st.session_state[key] = st.session_state[key]
+        auto_open_key = f"att_open_after_save_{today}"
+        if auto_open_key in st.session_state:
+            st.session_state[auto_open_key] = st.session_state[auto_open_key]
     today_review = build_today_input_review(today, monthly_schedule, sync_subtasks=True)
     _today_unfinished_ids = today_review.enrolled_ids
     _today_unfinished_error = today_review.enrollment_error
@@ -10089,8 +10168,19 @@ if page == "閲覧":
     if today_view.empty:
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
-        if is_attendance_input and not today_display_error:
-            st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
+        if is_attendance_input:
+            saved_absence_ids = saved_absence_ids_for_day(att_df_check, today)
+            if saved_absence_ids:
+                with st.expander("✅ 出席記録（授業/自習）", expanded=True):
+                    for sid in saved_absence_ids:
+                        _, row_makeup = render_attendance_student_row(
+                            today, sid, student_labels_by_id.get(sid, sid), "欠席", can_make_up=True,
+                        )
+                        if row_makeup is not None:
+                            absence_makeup_content = row_makeup
+            elif not today_display_error:
+                st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
+            show_attendance_makeup(today, absence_makeup_content)
     else:
         preparation_log_signature = classroom_file_signature(PREPARATION_LOG_CSV)
         preparation_log_readable = True
@@ -10246,44 +10336,6 @@ if page == "閲覧":
             st.rerun()
 
 
-
-        # 出席カードに今日のコマごとの座席を表示する。
-        def _seat_label_for_today_candidate(_sid: str, _slot: str) -> str:
-            try:
-                _sid = str(_sid).strip()
-                _slot = normalize_slot(_slot)
-                if not _sid or not _slot:
-                    return "未配置"
-
-                _seat_df = seat_assignments.copy()
-                if _seat_df is None or _seat_df.empty:
-                    return "未配置"
-
-                for _c in ["date", "slot", "seat_no", "student_id"]:
-                    if _c not in _seat_df.columns:
-                        _seat_df[_c] = ""
-                    _seat_df[_c] = _seat_df[_c].fillna("").astype(str).str.strip()
-
-                _today_str = str(today)
-                _seat_df["slot"] = _seat_df["slot"].map(normalize_slot)
-
-                _hit = _seat_df[
-                    (_seat_df["date"].astype(str).str.strip() == _today_str)
-                    & (_seat_df["student_id"].astype(str).str.strip() == _sid)
-                    & (_seat_df["slot"].astype(str).str.strip() == _slot)
-                ].copy()
-
-                if _hit.empty:
-                    return "未配置"
-
-                _seat_no = str(_hit.iloc[-1].get("seat_no", "")).strip()
-                if not _seat_no:
-                    return "未配置"
-                if _seat_no == "__RESERVED__":
-                    return "使用予定"
-                return _seat_no
-            except Exception:
-                return "未配置"
 
         # この画面構築内だけで共有。準備メモの保存・削除後は直ちにrerunする。
         _today_prep_df = load_prep_memo().copy() if is_daily_input else None
@@ -11303,7 +11355,7 @@ if page == "閲覧":
         with attendance_section:
             if is_attendance_input:
                 st.caption("授業・自習・欠席を選び、「出欠を保存／更新」で保存します。確認済みの記録も同じ方法で上書きできます。")
-                st.caption("出欠を保存した生徒は「今日の授業の進捗」から開けます。課題を記録しない日も、進捗画面で確認済みにできます。")
+                st.caption("授業の出欠を保存すると、その行から進捗を開けます。課題を記録しない日も、進捗画面で確認済みにできます。")
 
             _prep_flash = st.session_state.pop("preparation_flash", "")
             if _prep_flash:
@@ -11511,16 +11563,6 @@ if page == "閲覧":
                         normalize_slot=normalize_slot,
                     )
 
-                    # d315:
-                    # 確認済みの出欠も同じカードで編集し、「記録/更新」で上書きする。
-                    # 修正方法を統一するため、「未登録に戻す」操作は廃止した。
-                    show_done = st.checkbox(
-                        "確認済みを表示（修正・上書き可能）",
-                        value=False,
-                        key=f"att_show_done_{today}",
-                        help="ONにすると、記録済みの出欠を表示します。授業・自習・欠席を選び直して「出欠を保存／更新」を押すと上書きできます。",
-                    )
-
                     # d299:
                     # 出欠登録後に自動で生徒画面へ寄せると便利だが、
                     # その分、課題画面の判定・表示切替も走りやすい。
@@ -11532,31 +11574,68 @@ if page == "閲覧":
                         help="通常OFF推奨。ONにすると、出欠登録後にその生徒の課題画面へ寄せます。",
                     )
 
-                    # 保存済み出欠の編集カードを閉じていても、進捗の入口と印は一覧に出す。
-                    lesson_students = [sid for sid in done_ids if sid in lesson_ids_today]
-                    if lesson_students:
-                        st.markdown("**今日の授業の進捗**")
-                        for sid in lesson_students:
-                            label = student_labels_by_id.get(sid, sid)
-                            badge = "｜✅ 進捗確認済み" if progress_done_by_id.get(sid) else ""
-                            st.button(
-                                f"{label}{badge}｜進捗を開く",
-                                key=f"att_progress_open_{today}_{sid}",
-                                on_click=open_attendance_student_progress,
-                                args=(sid, today),
-                                disabled=sid not in _sidebar_choices_by_id,
-                            )
+                    # 表示用にだけ、当日の有効予定と保存済み欠席を生徒IDでまとめる。
+                    # 取消された予定は、回数・準備・座席の判定に戻さない。
+                    editable_ids = set(pending_ids + done_ids)
+                    saved_absence_ids = saved_absence_ids_for_day(att_df, today)
+                    row_ids = [sid for sid in ids_in_today if sid in editable_ids or sid in saved_absence_ids]
+                    row_ids.extend(sid for sid in saved_absence_ids if sid not in ids_in_today)
+                    seat_by_student_slot = {
+                        (sid, normalize_slot(slot)): number
+                        for sid, slot, number in prep_day_seats[["student_id", "slot", "seat_no"]].itertuples(
+                            index=False, name=None,
+                        )
+                    }
+                    slots_by_student = {}
+                    slot_columns = ["student_id", "slot", "start", "準備"]
+                    for sid, raw_slot, start_time, preparation in today_view[slot_columns].itertuples(
+                        index=False, name=None,
+                    ):
+                        slot = normalize_slot(raw_slot)
+                        if not slot:
+                            continue
+                        number = seat_by_student_slot.get((sid, slot))
+                        if number == "__RESERVED__":
+                            seat = "使用予定"
+                        else:
+                            seat = f"席{number}" if number else "未配置"
+                        slots_by_student.setdefault(sid, {}).setdefault(slot, (start_time, seat, preparation))
 
-                    st.markdown(f"**未確認：{len(pending_ids)}件**")
-                    target_ids = pending_ids if not show_done else (pending_ids + done_ids)
+                    editor = None
+                    target_ids = []
+                    for sid in row_ids:
+                        label = student_labels_by_id.get(sid, sid)
+                        rec = rec_map.get(sid)
+                        kind = "absence" if sid in saved_absence_ids else normalize_attendance_kind_for_lock(
+                            (rec or {}).get("kind"),
+                        )
+                        status = {
+                            "lesson": "授業", "selfstudy": "自習", "absence": "欠席", "cancel": "キャンセル",
+                        }.get(kind, "出欠未登録")
+                        slots = slots_by_student.get(sid, {})
+                        summary = " ／ ".join(
+                            f"{slot}コマ {start_time + ' ' if start_time else ''}{seat} {preparation}"
+                            for slot, (start_time, seat, preparation) in slots.items()
+                        )
+                        row_editor, row_makeup = render_attendance_student_row(
+                            today, sid, label, "　".join(filter(None, (status, summary))),
+                            editable=sid in editable_ids, can_make_up=sid in saved_absence_ids,
+                            progress=(progress_done_by_id.get(sid), sid in _sidebar_choices_by_id)
+                            if sid in lesson_ids_today and sid in editable_ids else None,
+                        )
+                        if row_editor is not None:
+                            editor = row_editor
+                            target_ids.append(sid)
+                        if row_makeup is not None:
+                            absence_makeup_content = row_makeup
 
-
-                    if not target_ids:
+                    if not row_ids:
                         if today_display_error:
                             st.info("日付エラーのため、新規の出席入力候補は表示していません。")
                         else:
                             st.success("未確認の出席記録はありません。")
-                    else:
+
+                    if editor is not None:
                         for sid in target_ids:
                             nm = name_map.get(sid, "")
                             label = f"{sid}｜{nm}" if nm else sid
@@ -11622,8 +11701,7 @@ if page == "閲覧":
                                     badge += f"（今日 {_today_planned_lesson_count}回予定 → 授業後は {would_be}回）"
 
 
-                            with st.container():
-                                st.markdown("---")
+                            with editor:
                                 # d371: 準備作業中に見つけやすいよう「準備完了」を最左列へ。
                                 c1, c2, c3, c4, c6 = st.columns([1.6, 3, 2, 3, 2])
 
@@ -11675,39 +11753,10 @@ if page == "閲覧":
                                     if _today_sub_for_att and not is_feature_paused("subtask", today):
                                         st.caption(f"➕ {_today_sub_for_att}")
 
-                                    # d395: 授業準備の確認をこのカード内で完結しやすくするため、
-                                    # 今日の予定コマごとの座席番号も表示する。
-                                    # 授業＋自習など複数コマがある場合は、各コマをまとめて表示する。
-                                    _seat_parts_for_att = []
-                                    try:
-                                        _seat_rows_for_att = today_view[
-                                            today_view["student_id"].astype(str).str.strip() == sid_str
-                                        ].copy()
-                                        _seen_seat_slots_for_att = set()
-                                        for _, _seat_r_for_att in _seat_rows_for_att.iterrows():
-                                            _seat_slot_for_att = normalize_slot(_seat_r_for_att.get("slot", ""))
-                                            if not _seat_slot_for_att or _seat_slot_for_att in _seen_seat_slots_for_att:
-                                                continue
-                                            _seen_seat_slots_for_att.add(_seat_slot_for_att)
-                                            _seat_label_for_att = _seat_label_for_today_candidate(
-                                                sid_str, _seat_slot_for_att
-                                            )
-                                            if _seat_label_for_att == "未配置":
-                                                _seat_display_for_att = "未配置"
-                                            elif _seat_label_for_att == "使用予定":
-                                                _seat_display_for_att = "使用予定"
-                                            else:
-                                                _seat_display_for_att = f"席{_seat_label_for_att}"
-                                            _seat_parts_for_att.append(
-                                                f"{_seat_slot_for_att}コマ：{_seat_display_for_att}"
-                                            )
-                                    except Exception:
-                                        _seat_parts_for_att = []
-
-                                    if _seat_parts_for_att:
-                                        st.caption("🪑 今日の座席：" + " / ".join(_seat_parts_for_att))
-                                    else:
-                                        st.caption("🪑 今日の座席：未配置")
+                                    seat_parts = [
+                                        f"{slot}コマ：{seat}" for slot, (_, seat, _) in slots_by_student.get(sid, {}).items()
+                                    ]
+                                    st.caption("🪑 今日の座席：" + (" / ".join(seat_parts) if seat_parts else "未配置"))
 
                                     # d256:
                                     # 既存の出欠ログが selfstudy だが、予定は授業＋自習の場合は警告する。
@@ -11928,6 +11977,7 @@ if page == "閲覧":
                                                 save_attendance_log(att_df2)
                                             st.success("出欠記録を上書き保存しました。")
 
+                                        st.session_state.pop("attendance_open_details", None)
                                         if open_after_attendance_save:
                                             open_attendance_student_progress(sid, today, save_kind)
 
@@ -11937,50 +11987,8 @@ if page == "閲覧":
 
 
 
-                # d299:
-                # 確認済みの簡易一覧も、必要時だけ描画する。
-                # expanderは閉じていても中の処理が走るため、チェックでガードする。
-                show_done_summary = is_attendance_input and st.checkbox(
-                    "確認済みの簡易一覧を表示",
-                    value=False,
-                    key=f"att_show_done_summary_{today}",
-                    help="確認済み一覧を見たい時だけONにします。通常OFFの方が軽くなります。",
-                )
-
-                if show_done_summary and done_ids:
-                    with st.expander(f"✅ 確認済み（{len(done_ids)}件）", expanded=False):
-                        for sid in done_ids:
-                            nm = name_map.get(sid, "")
-                            label = f"{sid}｜{nm}" if nm else sid
-                            rec = rec_map.get(sid)
-                            rec_kind = (rec.get("kind", "") if rec else "").strip()
-                            rec_memo = (rec.get("memo", "") if rec else "").strip()
-
-
-                            rec_kind_norm = normalize_attendance_kind_for_lock(rec_kind)
-                            if rec_kind_norm == "selfstudy":
-                                kind_label = "自習"
-                            elif rec_kind_norm == "absence":
-                                kind_label = "欠席"
-                            elif rec_kind_norm == "cancel":
-                                kind_label = "キャンセル"
-                            else:
-                                kind_label = "授業"
-
-
-                            _summary_rows = today_view[
-                                today_view["student_id"].astype(str).str.strip()
-                                == str(sid).strip()
-                            ]
-                            _summary_prepared = (
-                                not _summary_rows.empty
-                                and (_summary_rows["準備"].astype(str) == "✅ 準備済").all()
-                            )
-                            _summary_prep_label = "✅ 準備済" if _summary_prepared else "⬜ 未準備"
-                            st.markdown(
-                                f"- **{label}** ／ {_summary_prep_label} ／ {kind_label}"
-                                + (f" ／ {rec_memo}" if rec_memo else "")
-                            )
+        if is_attendance_input:
+            show_attendance_makeup(today, absence_makeup_content)
 
         # =====================================================
         # ⌨️ タイピング5分チェック（d296）

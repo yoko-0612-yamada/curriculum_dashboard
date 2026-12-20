@@ -335,8 +335,7 @@ class AbsenceMakeupModificationUiTests(unittest.TestCase):
         ])
         fixture.launch_attendance()
         self.app = fixture.app
-        self.app.selectbox(key=f"att_kind_{source_day}_002").set_value("欠席").run()
-        self.app.button(key=f"att_save_{source_day}_002").click().run()
+        fixture.save_attendance_absence(sid)
         self.assert_ok()
         untouched = fixture.snapshot("attendance_log.csv", "monthly_schedule.csv", "seat_assignments.csv")
 

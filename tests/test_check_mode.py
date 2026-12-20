@@ -68,7 +68,7 @@ class CheckModeTests(unittest.TestCase):
         self.assertFalse(self.at.exception)
         self.assertTrue(pd.read_csv(self.f.data/'curriculum_progress.csv').student_id.eq('A').any())
         self.at.button(key='app_nav_出席').click().run()
-        self.at.checkbox(key=f'att_show_done_{self.day}').check().run()
+        self.at.button(key=f'att_details_{self.day}_A').click().run()
         self.assertTrue(any(str(b.key).startswith('att_save_') for b in self.at.button))
 
     def test_management_edit_buffer_not_cleared(self):

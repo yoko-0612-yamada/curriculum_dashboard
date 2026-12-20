@@ -1,6 +1,7 @@
 """Register or manage a makeup from a saved absence."""
 
 from collections import Counter
+from contextlib import nullcontext
 
 import streamlit as st
 
@@ -8,6 +9,8 @@ import streamlit as st
 _PREFIX = "absence_transfer_"
 _LINKED_INPUTS = ("change_date", "change_slot", "cancel_confirmed")
 _LINKED_FIELDS = ("linked_action", *_LINKED_INPUTS)
+_DESTINATION_FIELDS = ("destination_date", "destination_slot", "reviewed")
+_SOURCE_FIELDS = ("source_slot", "mode", *_DESTINATION_FIELDS, *_LINKED_FIELDS)
 
 
 def _reset(*fields):
@@ -15,12 +18,12 @@ def _reset(*fields):
         st.session_state.pop(_PREFIX + field, None)
 
 
-def _select(label, field, labels, *, reset=(), default=None):
+def _select(label, field, labels, *, reset=(), default=None, select_single=True):
     key = _PREFIX + field
     if st.session_state.get(key) not in labels:
         st.session_state.pop(key, None)
     options = list(labels)
-    index = options.index(default) if default in labels else (0 if len(options) == 1 else None)
+    index = options.index(default) if default in labels else (0 if select_single and len(options) == 1 else None)
     return st.selectbox(
         label,
         options,
@@ -43,48 +46,79 @@ def _show_review(message, target=None):
         st.caption(f"記録上の振替先｜{day:%Y/%m/%d}・{slot}コマ")
 
 
-def render_absence_makeup(today, load_workspace, *, blocked=False):
+def open_absence_makeup_for_student(day, student_id):
+    state = st.session_state
+    state[_PREFIX + "origin"] = (day, student_id)
+    if (
+        state.get(_PREFIX + "open")
+        and state.get(_PREFIX + "source_date") == day
+        and state.get(_PREFIX + "student") == student_id
+    ):
+        return
+    _reset("source_date", "student", "select_student_manually", *_SOURCE_FIELDS)
+    state[_PREFIX + "open"] = True
+    state[_PREFIX + "requested_source"] = (day, student_id)
+
+
+def absence_makeup_opened_from(day, student_id):
+    state = st.session_state
+    return state.get(_PREFIX + "open", False) and state.get(_PREFIX + "origin") == (day, student_id)
+
+
+def render_absence_makeup(today, load_workspace, *, blocked=False, content=None):
     if not st.toggle("欠席・振替", key=_PREFIX + "open"):
-        _reset("snapshot_token")
+        _reset("snapshot_token", "requested_source", "select_student_manually", "origin")
         return
 
-    flash = st.session_state.pop(_PREFIX + "flash", "")
-    if flash:
-        st.success(flash)
-    if blocked:
-        st.warning("振替を保存するには、カレンダーの月予定一覧の変更を保存または破棄してください。")
+    with content if content is not None else nullcontext():
+        flash = st.session_state.pop(_PREFIX + "flash", "")
+        if flash:
+            st.success(flash)
+        if blocked:
+            st.warning("振替を保存するには、カレンダーの月予定一覧の変更を保存または破棄してください。")
 
-    try:
-        workspace = load_workspace()
-        snapshot_key = _PREFIX + "snapshot_token"
-        previous_snapshot = st.session_state.get(snapshot_key)
-        stale = previous_snapshot is not None and previous_snapshot != workspace.snapshot_token
-        st.session_state[snapshot_key] = workspace.snapshot_token
-        if stale:
-            _reset("reviewed", *_LINKED_FIELDS)
-            st.warning("予定や欠席の記録が更新されました。表示を確認してから、もう一度振替を保存してください。")
-        _render_absence_makeup(today, workspace, blocked=blocked, stale=stale)
-    except ValueError as exc:
-        st.warning(str(exc))
-    except OSError:
-        st.error("振替の記録を読み込み、または保存できませんでした。予定を開き直して確認してください。")
+        try:
+            workspace = load_workspace()
+            snapshot_key = _PREFIX + "snapshot_token"
+            previous_snapshot = st.session_state.get(snapshot_key)
+            stale = previous_snapshot is not None and previous_snapshot != workspace.snapshot_token
+            st.session_state[snapshot_key] = workspace.snapshot_token
+            if stale:
+                _reset("reviewed", *_LINKED_FIELDS)
+                st.warning("予定や欠席の記録が更新されました。表示を確認してから、もう一度振替を保存してください。")
+            _render_absence_makeup(today, workspace, blocked=blocked, stale=stale)
+        except ValueError as exc:
+            st.warning(str(exc))
+        except OSError:
+            st.error("振替の記録を読み込み、または保存できませんでした。予定を開き直して確認してください。")
 
 
 def _render_absence_makeup(today, workspace, *, blocked, stale):
-    destination_fields = ("destination_date", "destination_slot", "reviewed")
-    source_fields = ("source_slot", "mode", *destination_fields, *_LINKED_FIELDS)
     min_day = min([today, *workspace.absence_days()])
-    selected_day = st.session_state.get(_PREFIX + "source_date", today)
-    if not min_day <= selected_day <= today:
-        _reset("source_date", "student", *source_fields)
+    source_date_key = _PREFIX + "source_date"
+    requested = st.session_state.pop(_PREFIX + "requested_source", None)
+    if requested is not None:
+        requested_day, student_id = requested
+        if min_day <= requested_day <= today:
+            st.session_state[source_date_key] = requested_day
+        if student_id in workspace.absences(requested_day):
+            st.session_state[_PREFIX + "student"] = student_id
+        else:
+            st.session_state[_PREFIX + "select_student_manually"] = True
+            _show_review("選んだ生徒の欠席記録を確認できません。元の授業日と生徒を選び直してください。")
+
+    selected_day = st.session_state.get(source_date_key)
+    if selected_day is None or not min_day <= selected_day <= today:
+        _reset("student", *_SOURCE_FIELDS)
+        st.session_state[source_date_key] = today
     source_day = st.date_input(
         "元の授業日",
-        value=today,
+        value=None,
         min_value=min_day,
         max_value=today,
-        key=_PREFIX + "source_date",
+        key=source_date_key,
         on_change=_reset,
-        args=("student", *source_fields),
+        args=("student", "select_student_manually", "origin", *_SOURCE_FIELDS),
     )
     students = workspace.absences(source_day)
     if not students:
@@ -96,7 +130,11 @@ def _render_absence_makeup(today, workspace, *, blocked, stale):
         sid: (f"{name}（{sid}）" if counts[name] > 1 else name) if name else sid
         for sid, name in students.items()
     }
-    sid = _select("欠席した生徒", "student", student_labels, reset=source_fields)
+    sid = _select(
+        "欠席した生徒", "student", student_labels,
+        reset=("origin", *_SOURCE_FIELDS),
+        select_single=not st.session_state.get(_PREFIX + "select_student_manually", False),
+    )
     if sid is None:
         return
 
@@ -109,7 +147,7 @@ def _render_absence_makeup(today, workspace, *, blocked, stale):
         st.caption(f"元のコマ｜{sources[source_slot]}")
     else:
         source_slot = _select(
-            "元のコマ", "source_slot", sources, reset=("mode", *destination_fields, *_LINKED_FIELDS)
+            "元のコマ", "source_slot", sources, reset=("mode", *_DESTINATION_FIELDS, *_LINKED_FIELDS),
         )
         if source_slot is None:
             return
@@ -137,7 +175,7 @@ def _render_absence_makeup(today, workspace, *, blocked, stale):
         horizontal=True,
         key=_PREFIX + "mode",
         on_change=_reset,
-        args=destination_fields,
+        args=_DESTINATION_FIELDS,
     )
     existing = mode == existing_label
     target_day = st.date_input(

@@ -47,8 +47,13 @@ class CourseSkipHintUiTests(unittest.TestCase):
         log=f.f.data/'progress_log.csv';before=(log.read_bytes(),log.stat().st_mtime_ns)
         hints=f.run_view()
         self.assertIn('C2課題',hints['A']);self.assertIn('C1課題',hints['B'])
-        cards=[x.value.split('今日やる予定：',1)[1] for x in f.at.success if '今日やる予定：' in x.value]
-        self.assertCountEqual(cards,hints.values())
+        self.assertFalse(any('今日やる予定：' in item.value for item in f.at.success))
+        for sid, hint in hints.items():
+            f.at.button(key=f'att_details_{f.day}_{sid}').click().run()
+            self.assertFalse(f.at.exception)
+            cards = [item.value.split('今日やる予定：', 1)[1] for item in f.at.success
+                     if '今日やる予定：' in item.value]
+            self.assertEqual(cards, [hint])
         self.assertFalse(any(x.value.startswith('今日やる候補：') for x in f.at.caption))
         f.at.selectbox(key='sidebar_student').set_value('A').run()
         f.at.button(key='app_nav_進捗').click().run()

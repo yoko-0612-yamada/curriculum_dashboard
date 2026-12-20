@@ -54,6 +54,13 @@ class AbsenceTransferUiTests(unittest.TestCase):
         self.check_app()
         self.assertEqual(self.app.date_input(key="absence_transfer_source_date").value, self.today)
 
+    def save_attendance_absence(self, student_id):
+        day = self.today.isoformat()
+        self.app.button(key=f"att_details_{day}_{student_id}").click().run()
+        self.app.selectbox(key=f"att_kind_{day}_{student_id}").set_value("欠席").run()
+        self.app.button(key=f"att_save_{day}_{student_id}").click().run()
+        self.check_app()
+
     def choose_destination(self, day, slot):
         self.app.date_input(key="absence_transfer_destination_date").set_value(day).run()
         self.app.selectbox(key="absence_transfer_destination_slot").set_value(slot).run()
@@ -72,39 +79,58 @@ class AbsenceTransferUiTests(unittest.TestCase):
         self.check_app()
         self.assertFalse(self.app.error, [error.value for error in self.app.error])
 
-    def test_same_day_absence_can_transfer_to_the_next_month(self):
+    def test_same_day_absence_row_can_transfer_one_of_two_slots_to_next_month(self):
         day = self.today.isoformat()
         self.fixture.write("monthly_schedule.csv", [
-            dict(date=day, student_id="002", slot="1", session_type="授業", reason="通常"),
+            dict(date=day, student_id="002", slot=slot, session_type="授業", reason="通常")
+            for slot in ("1", "2")
         ])
         self.fixture.write("seat_assignments.csv", [
             dict(date=day, student_id="002", slot="1", seat_no="A1"),
+            dict(date=day, student_id="002", slot="2", seat_no="A1"),
             dict(date=day, student_id="2", slot="1", seat_no="A2"),
         ])
         self.launch_attendance()
-        self.app.selectbox(key=f"att_kind_{day}_002").set_value("欠席").run()
-        self.app.button(key=f"att_save_{day}_002").click().run()
-        self.check_app()
+        self.save_attendance_absence("002")
         self.assertNotIn(f"att_save_{day}_002", {b.key for b in self.app.button})
         self.assertEqual(self.read_csv("attendance_log.csv")["kind"].tolist(), ["absence"])
         self.assertEqual(self.read_csv("seat_assignments.csv")["student_id"].tolist(), ["2"])
-        self.assertEqual(self.read_csv("schedule_overrides.csv")["action"].tolist(), ["キャンセル"])
+        self.assertEqual(self.read_csv("schedule_overrides.csv")[["slot", "action"]].values.tolist(), [
+            ["1", "キャンセル"], ["2", "キャンセル"],
+        ])
         unchanged = self.snapshot("attendance_log.csv", "monthly_schedule.csv", "seat_assignments.csv")
 
-        self.open_transfer()
-        self.app.selectbox(key="absence_transfer_student").set_value("002").run()
-        self.assertNotIn("absence_transfer_source_slot", {w.key for w in self.app.selectbox})
+        self.app.button(key=f"att_makeup_open_{day}_002").click().run()
+        self.check_app()
+        self.assertTrue(self.app.toggle(key="absence_transfer_open").value)
+        panel = self.app.main.get_by_key(f"att_makeup_panel_{day}_002")
+        self.assertEqual(panel.date_input(key="absence_transfer_source_date").value, self.today)
+        self.assertEqual(panel.selectbox(key="absence_transfer_student").value, "002")
+        source = self.app.selectbox(key="absence_transfer_source_slot")
+        self.assertIsNone(source.value)
+        self.assertEqual(source.options, ["1コマ", "2コマ"])
+        self.assertNotIn("absence_transfer_save", {b.key for b in self.app.button})
+        source.set_value("2").run()
         self.app.radio(key="absence_transfer_mode").set_value("新しい予定を登録").run()
         self.choose_destination(self.next_month, "2")
         self.acknowledge_if_needed()
+        self.app.session_state["monthly_schedule_edit_dirty"] = True
+        self.app.run()
+        self.assertTrue(self.app.button(key="absence_transfer_save").disabled)
+        self.assertFalse((self.fixture.data / "absence_makeups.json").exists())
+        self.app.session_state["monthly_schedule_edit_dirty"] = False
+        self.app.run()
         self.save()
 
         self.assertEqual(self.snapshot(*unchanged), unchanged)
         overrides = self.read_csv("schedule_overrides.csv")
         self.assertEqual(overrides[["student_id", "date", "slot", "action"]].values.tolist(), [
             ["002", day, "1", "キャンセル"],
+            ["002", day, "2", "キャンセル"],
             ["002", self.next_month.isoformat(), "2", "追加"],
         ])
+        ledger = json.loads((self.fixture.data / "absence_makeups.json").read_text())
+        self.assertEqual([row["source_slot"] for row in ledger["links"]], ["2"])
         self.app.run()
         self.check_app()
         self.assertNotIn("absence_transfer_save", {button.key for button in self.app.button})

@@ -27,12 +27,15 @@ class TodayEnrollmentUiTests(unittest.TestCase):
         at.run()
         self.assertFalse(at.exception,[e.message for e in at.exception])
         self.assertFalse(any('限 /' in m.value and '席：' in m.value for m in at.markdown))
-        visible=[m.value for m in at.markdown if m.value.startswith('**🟡 未確認｜') and '｜👤 ' in m.value]
-        self.assertEqual({name:((f.data/name).read_bytes(),(f.data/name).stat().st_mtime_ns) for name in files},snapshot)
-        keys={w.key for w in at.selectbox}
         expected = {1,2,4} if mode=='mixed_flags' else ({1,2,4,5} if mode=='normal' else set())
-        for i in range(6):
-            self.assertEqual(f'att_kind_{today}_S{i}' in keys, i in expected)
+        details = [button.key for button in at.button if str(button.key).startswith(f'att_details_{today}_')]
+        self.assertCountEqual(details, [f'att_details_{today}_S{i}' for i in expected])
+        visible = [
+            ' '.join(item.value for item in at.main.get_by_key(f'att_row_{today}_S{i}').markdown)
+            for i in sorted(expected)
+        ]
+        self.assertFalse(any(str(widget.key).startswith('att_kind_') for widget in at.selectbox))
+        self.assertEqual({name:((f.data/name).read_bytes(),(f.data/name).stat().st_mtime_ns) for name in files},snapshot)
         # Display hints retain only current targets; hidden rows must not keep stale text.
         self.assertEqual(set(at.session_state['today_task_hint_map']),{f'S{i}' for i in expected})
         return at,visible

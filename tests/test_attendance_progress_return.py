@@ -16,6 +16,11 @@ SAVE_CURRICULUM = "💾 保存（カリキュラム課題）"
 SAVE_CURRICULUM_AND_RETURN = "💾 保存して出席へ戻る（カリキュラム課題）"
 
 
+def progress_marks(app, day, student_id):
+    row = app.main.get_by_key(f"att_row_{day}_{student_id}")
+    return [item.value for item in row.markdown if "進捗確認済み" in item.value]
+
+
 class AttendanceCurriculumReturnTests(unittest.TestCase):
     def setUp(self):
         self.fixture = progress_fixtures.ProgressUiTests()
@@ -74,9 +79,12 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
             name: (self.fixture.data / name).read_bytes()
             for name in ("attendance_log.csv", "monthly_schedule.csv", "kentei_progress.csv")
         }
-        self.assertFalse(self.app.checkbox(key=f"att_show_done_{self.today}").value)
+        self.assertTrue({
+            f"att_details_{self.today}_002", f"att_details_{self.today}_2",
+        }.issubset({button.key for button in self.app.button}))
+        self.assertFalse(any(str(button.key).startswith("att_save_") for button in self.app.button))
         for sid in ("002", "2"):
-            self.assertNotIn("進捗確認済み", self.app.button(key=f"att_progress_open_{self.today}_{sid}").label)
+            self.assertEqual(progress_marks(self.app, self.today, sid), [])
 
         self.open_progress("002")
         task_key = "curr_state_002_DEMO_C01_DEMO_T01"
@@ -102,13 +110,12 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assert_no_exception()
         self.assertEqual(self.app.button(key="app_nav_出席").proto.type, "primary")
         self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "")
-        self.assertFalse(self.app.checkbox(key=f"att_show_done_{self.today}").value)
-        badges = [
-            button.key for button in self.app.button
-            if str(button.key).startswith(f"att_progress_open_{self.today}_")
-            and "進捗確認済み" in button.label
-        ]
-        self.assertEqual(badges, [f"att_progress_open_{self.today}_002"])
+        self.assertTrue({
+            f"att_details_{self.today}_002", f"att_details_{self.today}_2",
+        }.issubset({button.key for button in self.app.button}))
+        self.assertFalse(any(str(button.key).startswith("att_save_") for button in self.app.button))
+        self.assertEqual(len(progress_marks(self.app, self.today, "002")), 1)
+        self.assertEqual(progress_marks(self.app, self.today, "2"), [])
         self.assertEqual(
             {name: (self.fixture.data / name).read_bytes() for name in protected}, protected,
         )
@@ -120,6 +127,20 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertEqual(saved.loc[("002", "DEMO_T01"), "is_done"], "true")
         self.assertEqual(saved.loc[("2", "DEMO_T02"), "done_date"], self.yesterday)
         self.assertEqual(saved.loc[("2", "DEMO_T02"), "note"], "保持する架空メモ")
+
+    def test_only_the_selected_student_has_an_attendance_editor(self):
+        self.launch(self.attendance)
+        path = self.fixture.data / "attendance_log.csv"
+        before = path.read_bytes()
+        for sid in ("002", "2"):
+            self.app.button(key=f"att_details_{self.today}_{sid}").click().run()
+            self.assert_no_exception()
+            saves = [button.key for button in self.app.button if str(button.key).startswith("att_save_")]
+            self.assertEqual(saves, [f"att_save_{self.today}_{sid}"])
+        self.app.button(key=f"att_details_{self.today}_2").click().run()
+        self.assert_no_exception()
+        self.assertFalse(any(str(button.key).startswith("att_save_") for button in self.app.button))
+        self.assertEqual(path.read_bytes(), before)
 
     def test_manual_progress_navigation_always_uses_normal_save(self):
         self.launch(self.attendance)
@@ -140,8 +161,8 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
 
     def test_attendance_optional_jump_supports_contextual_curriculum_save(self):
         self.launch(self.attendance[:2])
-        self.app.checkbox(key=f"att_show_done_{self.today}").check().run()
         self.app.checkbox(key=f"att_open_after_save_{self.today}").check().run()
+        self.app.button(key=f"att_details_{self.today}_2").click().run()
         self.app.button(key=f"att_save_{self.today}_2").click().run()
         self.assert_no_exception()
         self.assertEqual(self.app.button(key="app_nav_進捗").proto.type, "primary")
@@ -150,10 +171,10 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.complete_curriculum_task("2", SAVE_CURRICULUM_AND_RETURN)
 
         self.assertEqual(self.app.button(key="app_nav_出席").proto.type, "primary")
-        self.assertTrue(self.app.checkbox(key=f"att_show_done_{self.today}").value)
+        self.assertIn(f"att_details_{self.today}_002", {button.key for button in self.app.button})
         self.assertTrue(self.app.checkbox(key=f"att_open_after_save_{self.today}").value)
-        self.assertIn("進捗確認済み", self.app.button(key=f"att_progress_open_{self.today}_2").label)
-        self.assertNotIn("進捗確認済み", self.app.button(key=f"att_progress_open_{self.today}_002").label)
+        self.assertEqual(len(progress_marks(self.app, self.today, "2")), 1)
+        self.assertEqual(progress_marks(self.app, self.today, "002"), [])
 
 
 class AttendanceProgressReturnExamTests(unittest.TestCase):
@@ -186,10 +207,7 @@ class AttendanceProgressReturnExamTests(unittest.TestCase):
         return f"att_progress_open_{self.day}_{sid or self.sid}"
 
     def assert_confirmation(self, *, visible, sid=None):
-        self.assertEqual(
-            "進捗確認済み" in self.app.button(key=self.open_key(sid)).label,
-            visible,
-        )
+        self.assertEqual(len(progress_marks(self.app, self.day, sid or self.sid)), int(visible))
 
     def launch_for_saved_lesson(self):
         self.write("attendance_log.csv", [dict(student_id=self.sid, date=self.day, kind="lesson")])

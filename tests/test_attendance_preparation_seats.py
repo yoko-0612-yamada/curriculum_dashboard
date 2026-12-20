@@ -112,6 +112,11 @@ class PreparationSeatUiTests(unittest.TestCase):
     def assert_app(self, app):
         self.assertFalse(app.exception, [error.message for error in app.exception])
 
+    def open_details(self, app, sid="002"):
+        if not any(widget.key == f"prep_done_{self.day}_{sid}" for widget in app.checkbox):
+            app.button(key=f"att_details_{self.day}_{sid}").click().run()
+            self.assert_app(app)
+
     def prep(self, app, sid="002"):
         return app.checkbox(key=f"prep_done_{self.day}_{sid}")
 
@@ -144,14 +149,21 @@ class PreparationSeatUiTests(unittest.TestCase):
         before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv", "default_seats.csv")
 
         app = self.launch("出席")
+        self.assertFalse(any(str(widget.key).startswith("prep_done_") for widget in app.checkbox))
+        self.open_details(app)
         self.assertEqual([self.seat(app, slot).value for slot in ("1", "2", "3", "4")], ["1", "4", "4", "4"])
+        self.assertNotIn(f"prep_done_{self.day}_2", {widget.key for widget in app.checkbox})
+        self.open_details(app, "2")
         self.assertEqual(self.seat(app, "1", sid="2").value, "2")
+        self.assertNotIn(f"prep_done_{self.day}_002", {widget.key for widget in app.checkbox})
+        self.open_details(app)
         self.assertEqual(self.fixture.snapshot(*before), before)
 
         self.seat(app, "2").set_value("5").run()
         self.seat(app, "3").set_value("").run()
-        app.run()
-        self.assert_app(app)
+        self.open_details(app, "2")
+        self.assertNotIn(f"prep_seat_{self.day}_002_2", {widget.key for widget in app.selectbox})
+        self.open_details(app)
         self.assertEqual([self.seat(app, slot).value for slot in ("1", "2", "3", "4")], ["1", "5", "", "4"])
         self.assertEqual(self.fixture.snapshot(*before), before)
 
@@ -177,12 +189,14 @@ class PreparationSeatUiTests(unittest.TestCase):
         before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv")
 
         app = self.launch("出席")
+        self.open_details(app)
         self.assertEqual([self.seat(app, slot).value for slot in ("1", "2", "3", "4")], ["", "", "", ""])
-        self.assertEqual(self.seat(app, "1", sid="2").value, "")
-        self.assertEqual(self.seat(app, "2", sid="2").value, "2")
         self.assertIn("席3", self.seat(app, "1").options)
         self.assertNotIn("席3", self.seat(app, "3").options)
         self.assertNotIn("席3", self.seat(app, "4").options)
+        self.open_details(app, "2")
+        self.assertEqual(self.seat(app, "1", sid="2").value, "")
+        self.assertEqual(self.seat(app, "2", sid="2").value, "2")
         self.assertEqual(self.fixture.snapshot(*before), before)
 
     def test_basic_seat_is_available_in_another_slot_and_canceled_lessons_do_not_compete(self):
@@ -197,11 +211,13 @@ class PreparationSeatUiTests(unittest.TestCase):
         before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv", "schedule_overrides.csv")
 
         app = self.launch("出席")
+        self.open_details(app)
         self.assertTrue(self.prep(app).value)
         self.assertEqual(self.seat(app, "1").value, "3")
+        self.assertNotIn(f"prep_seat_save_{self.day}_002", {widget.key for widget in app.button})
+        self.open_details(app, "2")
         self.assertEqual(self.seat(app, "2", sid="2").value, "3")
         self.assertNotIn(f"prep_seat_{self.day}_2_1", {widget.key for widget in app.selectbox})
-        self.assertNotIn(f"prep_seat_save_{self.day}_002", {widget.key for widget in app.button})
         app.run()
         self.assert_app(app)
         self.assertEqual(self.fixture.snapshot(*before), before)
@@ -210,6 +226,7 @@ class PreparationSeatUiTests(unittest.TestCase):
         self.plans(("002", "1"))
         self.basic_seats(("002", "3"))
         app = self.launch("出席")
+        self.open_details(app)
         self.assertEqual(self.seat(app, "1").value, "3")
         before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv")
         self.basic_seats(("002", "4"))
@@ -375,6 +392,7 @@ class PreparationSeatUiTests(unittest.TestCase):
             self.seat_row("002", "2", "2", day=yesterday, note="前日の記録"),
         ])
         app = self.launch("出席")
+        self.open_details(app)
         self.assertEqual(self.seat(app, "1").value, "1")
         self.assertEqual(self.seat(app, "2").value, "")
         self.assertEqual(self.seat(app, "3").value, "")
@@ -402,6 +420,7 @@ class PreparationSeatUiTests(unittest.TestCase):
         self.assertEqual(app.selectbox(key=f"seat_grid_{self.day}_2_4").value, "002")
         self.assertEqual(app.selectbox(key=f"seat_grid_{self.day}_1_2").value, "2")
         self.nav(app, "出席")
+        self.open_details(app)
         prep_before = self.fixture.snapshot("preparation_log.csv")
         self.seat(app, "1").set_value("5").run()
         app.button(key=f"prep_seat_save_{self.day}_002").click().run()
@@ -428,6 +447,7 @@ class PreparationSeatUiTests(unittest.TestCase):
             self.seat_row("__RESERVED__", "1", "3"),
         ])
         app = self.launch("出席")
+        self.open_details(app)
         options = self.seat(app, "1").options
         self.assertTrue(any("1" in label for label in options))
         self.assertFalse(any("2" in label or "3" in label for label in options), options)
@@ -440,6 +460,7 @@ class PreparationSeatUiTests(unittest.TestCase):
     def test_failed_seat_publication_rolls_back_preparation_and_seats(self):
         self.plans(("002", "1"))
         app = self.launch("出席")
+        self.open_details(app)
         self.seat(app, "1").set_value("4").run()
         self.assert_app(app)
         before = self.fixture.snapshot("seat_assignments.csv", "preparation_log.csv")
@@ -465,6 +486,7 @@ class PreparationSeatUiTests(unittest.TestCase):
     def test_other_screen_save_cannot_be_overwritten_by_old_attendance_selection(self):
         self.plans(("002", "1"), ("2", "1"))
         attendance = self.launch("出席")
+        self.open_details(attendance)
         seats = self.launch("座席")
         self.seat(attendance, "1").set_value("4").run()
         self.assert_app(attendance)
@@ -485,6 +507,7 @@ class PreparationSeatUiTests(unittest.TestCase):
         seats.selectbox(key=f"seat_grid_{self.day}_1_4").set_value("2").run()
         self.assert_app(seats)
         attendance = self.launch("出席")
+        self.open_details(attendance)
         self.seat(attendance, "1").set_value("4").run()
         self.prep(attendance).check().run()
         self.assert_app(attendance)

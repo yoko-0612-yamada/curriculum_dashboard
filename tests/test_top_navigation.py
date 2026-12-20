@@ -99,7 +99,11 @@ class TopNavigationTests(unittest.TestCase):
                 if label == '出席':
                     self.assertEqual(seat_tables[0]['コマ'].tolist(), ['1'])
                     self.assertIn('テスト生徒02（架空）', seat_tables[0]['生徒'].iloc[0])
-                    self.assertTrue(any('今日の座席：1コマ：席4' in c.value for c in self.at.caption))
+                    self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+                    row = self.at.main.get_by_key(f'att_row_{today}_DEMO001')
+                    self.assertTrue(any('1コマ' in item.value and '席4' in item.value for item in row.markdown))
+                    self.at.button(key=f'att_details_{today}_DEMO001').click().run()
+                    self.check()
                     self.assertTrue(any('今日やる予定' in w.value for w in self.at.success))
                     self.assertFalse(self.at.button(key=f'att_save_{today}_DEMO001').disabled)
                 else:
@@ -190,7 +194,9 @@ class TopNavigationTests(unittest.TestCase):
         self.nav('出席')
         key = f'att_save_{today}_DEMO001'
         month_count = int(past[:7] == today[:7])
-        self.assertTrue(any(m.value.startswith('**🟡 未確認｜') for m in self.at.markdown))
+        self.assertNotIn(key, {b.key for b in self.at.button})
+        self.at.button(key=f'att_details_{today}_DEMO001').click().run()
+        self.check()
         self.assertIn(
             f'今月の授業実績回数：{month_count}回（今日の授業後は {month_count + 1}回）',
             [m.value for m in self.at.caption],
@@ -208,9 +214,9 @@ class TopNavigationTests(unittest.TestCase):
         self.assertEqual(saved.loc[saved.date == past, 'memo'].tolist(), ['過去分の記録'])
         self.assertNotIn(key, {b.key for b in self.at.button})
 
-        self.at.checkbox(key=f'att_show_done_{today}').check().run()
+        self.at.button(key=f'att_details_{today}_DEMO001').click().run()
         self.check()
-        self.assertEqual(sum(m.value.startswith('**✅ 確認済み｜') for m in self.at.markdown), 1)
+        self.assertEqual(sum(b.key == f'att_details_{today}_DEMO001' for b in self.at.button), 1)
         captions = [m.value for m in self.at.caption]
         self.assertIn(f'今月の授業実績回数：{month_count + 2}回', captions)
         self.assertFalse(any('本日は記録済み' in value for value in captions))
@@ -263,7 +269,9 @@ class TopNavigationTests(unittest.TestCase):
                 self.assertFalse(any('座席未登録' in warning.value for warning in self.at.warning))
                 self.assertEqual(self.missing_seat_tables(), [])
 
-        self.assertTrue(any('今日の出席記録の対象となる予定はありません' in i.value for i in self.at.info))
+        row = self.at.main.get_by_key(f'att_row_{today}_DEMO001')
+        self.assertTrue(any('欠席' in item.value for item in row.markdown))
+        self.assertIn(f'att_makeup_open_{today}_DEMO001', {b.key for b in row.button})
         self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
         restore = next(b for b in self.at.button if str(b.key).startswith('today_cancel_restore_'))
         restore.click().run()
@@ -279,7 +287,8 @@ class TopNavigationTests(unittest.TestCase):
             attendance_before.loc[attendance_before['date'] != str(today)].reset_index(drop=True),
         )
         self.assertEqual({path: path.read_bytes() for path in protected}, protected)
-        self.assertIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+        self.assertIn(f'att_details_{today}_DEMO001', {b.key for b in self.at.button})
+        self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
         self.assertTrue(any('座席未登録の予定が 1 件' in warning.value for warning in self.at.warning))
         self.assertEqual(len(self.missing_seat_tables()), 1)
         self.assertNotIn(f'show_legacy_quick_cancel_{today}', {c.key for c in self.at.checkbox})

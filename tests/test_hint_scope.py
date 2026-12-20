@@ -84,6 +84,7 @@ class HintScopeTests(unittest.TestCase):
         self.f.write('monthly_schedule.csv',self.fixture.plans)
         self.at.button(key='app_nav_出席').click().run()
         self.at.checkbox(key=f'att_open_after_save_{self.day}').check().run()
+        self.at.button(key=f'att_details_{self.day}_B').click().run()
         self.at.button(key=f'att_save_{self.day}_B').click().run()
         self.assertFalse(self.at.exception)
         self.assertEqual(self.at.button(key='app_nav_進捗').proto.type,'primary')

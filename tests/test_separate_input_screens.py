@@ -46,7 +46,9 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.f.write('student_sub_progress.csv', [
             dict(student_id=self.sid, sub_id='S', current_item_id='I', is_active='true')
         ])
-        self.at.session_state[f'att_show_done_{self.day}'] = True
+        self.run_view()
+        self.assertNotIn(f'att_save_{self.day}_{self.sid}', self.keys())
+        self.at.button(key=f'att_details_{self.day}_{self.sid}').click()
         self.run_view()
         self.assertIn(f'att_save_{self.day}_{self.sid}', self.keys())
         self.assertIn(f'prep_done_{self.day}_{self.sid}', self.keys())
@@ -60,7 +62,8 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.nav('進捗')
         self.assertTrue(any('最終確認｜今日の入力状況' in m.value for m in self.at.markdown))
         self.assertFalse([k for k in self.keys() if k.startswith(
-            ('att_save_', 'att_kind_', 'att_memo_', 'att_lesson_count_', 'prep_done_', 'sub_daily_done_', 'sub_daily_skip_'))])
+            ('att_details_', 'att_save_', 'att_kind_', 'att_memo_', 'att_lesson_count_',
+             'prep_done_', 'sub_daily_done_', 'sub_daily_skip_'))])
         self.assertTrue(any(k.startswith('curr_state_') for k in self.keys()))
         self.assertTrue(any(k.startswith('sub_progress_next_') for k in self.keys()))
         self.assertTrue(any(k.startswith('typing_done_') for k in self.keys()))
@@ -93,6 +96,7 @@ class SeparateInputScreensTests(unittest.TestCase):
     def test_attendance_save_navigates_to_progress(self):
         self.run_view()
         self.at.checkbox(key=f'att_open_after_save_{self.day}').check().run()
+        self.at.button(key=f'att_details_{self.day}_{self.sid}').click().run()
         self.at.button(key=f'att_save_{self.day}_{self.sid}').click().run()
         self.assertFalse(self.at.exception)
         self.assertEqual(self.at.button(key='app_nav_進捗').proto.type, 'primary')
@@ -104,6 +108,7 @@ class SeparateInputScreensTests(unittest.TestCase):
         self.run_view()
         self.assertFalse([k for k in self.keys() if
                           k.startswith('no_progress_done_') or '_no_progress_' in k])
+        self.at.button(key=f'att_details_{self.day}_{self.sid}').click().run()
         self.at.button(key=f'att_save_{self.day}_{self.sid}').click().run()
         self.assertFalse(self.at.exception)
         self.nav('進捗')

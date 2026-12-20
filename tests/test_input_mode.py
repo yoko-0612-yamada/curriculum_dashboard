@@ -58,7 +58,9 @@ class InputModeTests(unittest.TestCase):
                 self.f.write('kentei_training_status.csv',[dict(student_id=self.sid,grade='4',is_training='true')] if training else [])
                 self.at.session_state['daily_input_mode']='出席登録'
                 self.run_view()
-                self.assertTrue(any(b.key==f'att_save_{self.day}_{self.sid}' for b in self.at.button))
+                self.assertNotIn(f'att_save_{self.day}_{self.sid}', {b.key for b in self.at.button})
+                self.at.button(key=f'att_details_{self.day}_{self.sid}').click().run()
+                self.assertIn(f'att_save_{self.day}_{self.sid}', {b.key for b in self.at.button})
                 self.at.checkbox(key=f'att_open_after_save_{self.day}').check().run()
                 self.at.button(key=f'att_save_{self.day}_{self.sid}').click().run()
                 self.assertFalse(self.at.exception)
@@ -72,6 +74,8 @@ class InputModeTests(unittest.TestCase):
         self.at.session_state['sidebar_student']='テスト生徒01（架空）'
         self.run_view()
         self.assertEqual(self.at.button(key='app_nav_出席').proto.type,'primary')
+        details=f'att_details_{self.day}_{self.sid}'
+        self.at.button(key=details).click().run()
         memo=f'att_memo_{self.day}_{self.sid}'
         self.at.text_input(key=memo).set_value('未保存メモ').run()
         self.at.selectbox(key=f'att_lesson_count_d410_{self.day}_{self.sid}').set_value(2).run()
@@ -80,11 +84,14 @@ class InputModeTests(unittest.TestCase):
         self.nav('進捗')
         self.at.selectbox(key=normal).set_value('完了').run()
         self.assertEqual(self.at.selectbox(key=normal).value,'完了')
-        self.nav('出席');self.assertEqual(self.at.text_input(key=memo).value,'')
+        self.nav('出席')
+        self.at.button(key=details).click().run()
+        self.assertEqual(self.at.text_input(key=memo).value,'')
         self.assertFalse(any(w.key == normal for w in self.at.selectbox))
         self.assertEqual(self.at.selectbox(key=f'att_lesson_count_d410_{self.day}_{self.sid}').value,1)
         self.at.selectbox(key=f'att_kind_{self.day}_{self.sid}').set_value('自習').run()
         self.nav('進捗');self.nav('出席')
+        self.at.button(key=details).click().run()
         self.assertEqual(self.at.selectbox(key=f'att_kind_{self.day}_{self.sid}').value,'授業')
         self.nav('進捗')
         next(b for b in self.at.button if b.label=='💾 保存（カリキュラム課題）').click().run()

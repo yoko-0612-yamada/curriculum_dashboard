@@ -34,8 +34,13 @@ class HintStateRefreshTests(unittest.TestCase):
         self.f.write('curriculum_courses.csv', self.courses)
         hints = self.run_view()
         self.assertIn('C2課題', hints['A'])
-        cards = [x.value.split('今日やる予定：',1)[1] for x in self.at.success if '今日やる予定：' in x.value]
-        self.assertCountEqual(cards, hints.values())
+        self.assertFalse(any('今日やる予定：' in item.value for item in self.at.success))
+        for sid, hint in hints.items():
+            self.at.button(key=f'att_details_{self.day}_{sid}').click().run()
+            self.assertFalse(self.at.exception)
+            cards = [item.value.split('今日やる予定：', 1)[1] for item in self.at.success
+                     if '今日やる予定：' in item.value]
+            self.assertEqual(cards, [hint])
         self.courses[1]['is_active'] = 'false'
         self.f.write('curriculum_courses.csv', self.courses)
         self.assertEqual(self.run_view(), {})

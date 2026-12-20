@@ -35,7 +35,7 @@ class SavedTodayAttendanceUiTests(unittest.TestCase):
         self.assertFalse(at.exception,[e.message for e in at.exception])
         key=f'att_kind_{today}_DEMO001'
         self.assertNotIn(key,{w.key for w in at.selectbox})
-        at.checkbox(key=f'att_show_done_{today}').check().run()
+        at.button(key=f'att_details_{today}_DEMO001').click().run()
         self.assertFalse(at.exception,[e.message for e in at.exception])
         self.assertIn(key,{w.key for w in at.selectbox})
         self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),before)

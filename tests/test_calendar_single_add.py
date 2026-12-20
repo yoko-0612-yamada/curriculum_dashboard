@@ -149,7 +149,8 @@ class CalendarSingleAddUiTests(unittest.TestCase):
         self.assertEqual(override_path.read_bytes(), after)
         self.go("出席")
         controls = {button.key for button in self.app.button}
-        self.assertTrue({f"att_save_{today.isoformat()}_{sid}" for sid in ["002", "2", "03"]} <= controls)
+        self.assertTrue({f"att_details_{today.isoformat()}_{sid}" for sid in ("002", "2", "03")} <= controls)
+        self.assertFalse(any(str(key).startswith("att_save_") for key in controls))
 
     def test_self_study_on_the_chosen_day_is_not_counted_as_a_lesson(self):
         target = date(2026, 10, 5)

@@ -40,6 +40,7 @@ class SidebarStudentIdentityTests(unittest.TestCase):
         self.assertIn("同名生徒（架空）（2）", selector.options)
 
         self.app.checkbox(key=f"att_open_after_save_{self.today}").check().run()
+        self.app.button(key=f"att_details_{self.today}_2").click().run()
         self.app.button(key=f"att_save_{self.today}_2").click().run()
         self.assert_no_exception()
         self.assertEqual(self.app.sidebar.selectbox(key="sidebar_student").value, "同名生徒（架空）（2）")
