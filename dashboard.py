@@ -7108,7 +7108,7 @@ def build_default_seat_auto_plan(default_seats, seat_assignments, seat_today_row
     return auto_rows, conflict_messages
 
 
-def render_integrated_seat_view(monthly_schedule):
+def render_integrated_seat_view(monthly_schedule, *, resolved_overrides_df=None):
     """d364: 月スケジュール内で表示する今日の座席管理。"""
     st.subheader("🪑 座席表（今日の配置）")
     st.markdown("[今日の配置表へ](#today-seat-grid)")
@@ -7351,6 +7351,7 @@ def render_integrated_seat_view(monthly_schedule):
         timeslots,
         include_inactive=False,
         apply_enrollment_dates=True,
+        resolved_overrides_df=resolved_overrides_df,
     )
     seat_plan_today = filter_student_ids(seat_plan_today, _seat_page_active_ids).reset_index(drop=True)
     active_plan_indices = set(_active_plan_rows(seat_plan_today).index)
@@ -8361,7 +8362,9 @@ def collect_today_progress_status(active_plan, today, attendance, curr_done, ken
     return attended_ids, missing_ids
 
 
-def build_today_input_review(today, saved_monthly_schedule, *, sync_subtasks=False, attendance=None):
+def build_today_input_review(
+    today, saved_monthly_schedule, *, sync_subtasks=False, attendance=None, resolved_overrides_df=None,
+):
     enrolled_ids = set()
     enrollment_error = ""
     try:
@@ -8375,6 +8378,7 @@ def build_today_input_review(today, saved_monthly_schedule, *, sync_subtasks=Fal
     active_plan = _active_plan_rows(build_daily_plan_for_date(
         today, students, student_schedule, saved_monthly_schedule, schedule_overrides, timeslots,
         include_inactive=True,
+        resolved_overrides_df=resolved_overrides_df,
     ))
     # 今日の表示では、旧データの「削除」も取消済みとして扱う。
     for column in ("action", "status", "override_status", "reason"):
@@ -8510,9 +8514,14 @@ def build_today_input_review(today, saved_monthly_schedule, *, sync_subtasks=Fal
     )
 
 
-def render_admin_today_input_status(columns, today, saved_monthly_schedule, *, attendance=None):
+def render_admin_today_input_status(
+    columns, today, saved_monthly_schedule, *, attendance=None, resolved_overrides_df=None,
+):
     try:
-        review = build_today_input_review(today, saved_monthly_schedule, attendance=attendance)
+        review = build_today_input_review(
+            today, saved_monthly_schedule, attendance=attendance,
+            resolved_overrides_df=resolved_overrides_df,
+        )
     except (OSError, ValueError):
         render_today_input_status(
             columns, (), {}, set(), "⚠ 今日の記録を読み込めませんでした。", needs_review=True,
@@ -21313,6 +21322,19 @@ elif page == "管理（入力）":
             )
 
         status_columns = render_app_navigation("座席" if monthly_view_mode == "🪑 今日の座席" else "カレンダー")
+        if monthly_view_mode == "🪑 今日の座席":
+            # 例外履歴だけを共有し、ヘッダーには保存済み予定、座席には編集用予定を渡す。
+            seat_resolved_overrides = resolve_schedule_override_history(schedule_overrides)
+            render_admin_today_input_status(
+                status_columns, today_for_month, saved_monthly_schedule,
+                resolved_overrides_df=seat_resolved_overrides,
+            )
+            st.info(
+                "月スケジュールと同じ画面で、今日の座席配置を確認・編集します。"
+            )
+            render_integrated_seat_view(monthly_schedule, resolved_overrides_df=seat_resolved_overrides)
+            st.stop()
+
         if monthly_view_mode != "📅 編集":
             render_admin_today_input_status(status_columns, today_for_month, saved_monthly_schedule)
 
@@ -21349,12 +21371,6 @@ elif page == "管理（入力）":
 
         if monthly_view_mode == "📅 編集":
             st.info("カレンダーから予定を選び、追加・修正・削除を行います。回数確認もこの画面内で行えます。")
-        elif monthly_view_mode == "🪑 今日の座席":
-            st.info(
-                "月スケジュールと同じ画面で、今日の座席配置を確認・編集します。"
-            )
-            render_integrated_seat_view(monthly_schedule)
-            st.stop()
         else:
             st.info("固定スケジュールから月予定を生成・確認します。")
 
