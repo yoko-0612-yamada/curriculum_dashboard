@@ -322,6 +322,7 @@ from datetime import date
 import os
 import secrets
 import json
+from inspect import signature
 import sys
 import tempfile
 
@@ -707,6 +708,7 @@ def navigate_app(destination):
         state.pop(key, None)
     state.pop("direct_seat_view", None)
     state.pop("attendance_progress_entry", None)
+    state.pop("attendance_return_target", None)
     state.pop("attendance_open_details", None)
     if destination in ("出席", "進捗", "確認"):
         state["pending_page"] = "閲覧"
@@ -734,6 +736,9 @@ def render_app_navigation(current):
             /* Streamlit 1.63 のヘッダーの下で、ラッパーごと固定する。 */
             top: 3.75rem;
             z-index: 90;
+        }
+        [data-testid="stLayoutWrapper"]:has(> .st-key-attendance_return_scroll) {
+            display: none;
         }
         .st-key-app_navigation {
             background-color: Canvas;
@@ -819,6 +824,48 @@ def return_to_attendance_after_progress(entry):
     if entry is not None:
         navigate_app("出席")
         st.session_state["pending_sidebar_student_id"] = entry[2]
+        st.session_state["attendance_return_target"] = entry[:2]
+
+
+def scroll_to_saved_attendance_row():
+    # The script locates its own row. No student data is added to executable markup.
+    script = """
+    <script>
+    (() => {
+        const selector = '.st-key-attendance_return_scroll';
+        const marker = document.currentScript?.closest(selector)
+            || window.frameElement?.closest(selector);
+        const row = marker?.closest('[class*="st-key-att_row_"]');
+        const main = row?.closest('[data-testid="stMain"]');
+        const view = main?.ownerDocument.defaultView;
+        if (!view) return;
+
+        // Let Streamlit finish rendering the new page and its sticky header.
+        view.setTimeout(() => {
+            if (!marker.isConnected) return;
+            const header = row.ownerDocument.querySelector('.st-key-app_navigation');
+            if (!header) return;
+            const bounds = row.getBoundingClientRect();
+            const viewport = main.getBoundingClientRect();
+            const top = Math.max(viewport.top, header.getBoundingClientRect().bottom, 0);
+            const bottom = Math.min(viewport.bottom, view.innerHeight);
+            if (top >= bottom) return;
+
+            // On short screens a whole row may not fit. Keep its start visible.
+            const startVisible = bounds.top >= top && bounds.top < bottom;
+            if (startVisible && (bounds.bottom <= bottom || bounds.height > bottom - top)) return;
+            main.scrollTop += bounds.top - top - 8;
+        }, 60);
+    })();
+    </script>
+    """
+    with st.container(key="attendance_return_scroll"):
+        if "unsafe_allow_javascript" in signature(st.html).parameters:
+            st.html(script, unsafe_allow_javascript=True)
+        else:
+            import streamlit.components.v1 as components
+
+            components.html(script, height=0)
 
 
 def toggle_attendance_details(day, student_id):
@@ -850,7 +897,7 @@ def open_attendance_row_makeup(day, student_id):
 
 def render_attendance_student_row(
     day, student_id, label, summary, *, editable=False, attendance_pending=False,
-    can_make_up=False, progress=None,
+    can_make_up=False, progress=None, scroll_on_return=False,
 ):
     from absence_makeup_ui import absence_makeup_opened_from
 
@@ -888,6 +935,8 @@ def render_attendance_student_row(
             st.container(key=f"att_makeup_panel_{day}_{student_id}")
             if can_make_up and absence_makeup_opened_from(day, student_id) else None
         )
+        if scroll_on_return:
+            scroll_to_saved_attendance_row()
     return editor, makeup
 
 
@@ -8986,6 +9035,7 @@ if page == "閲覧":
                 st.session_state[_attendance_input_key] = st.session_state[_attendance_input_key]
     else:
         st.session_state.pop("attendance_open_details", None)
+        st.session_state.pop("attendance_return_target", None)
     attendance_progress_entry = st.session_state.get("attendance_progress_entry")
     if attendance_progress_entry is not None and (
         not is_progress_input or attendance_progress_entry[:2] != (today, selected_student_id)
@@ -10147,6 +10197,7 @@ if page == "閲覧":
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
     if today_view.empty:
+        st.session_state.pop("attendance_return_target", None)
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
         if is_attendance_input:
@@ -11327,6 +11378,8 @@ if page == "閲覧":
         #    → 作業完了管理寄り（未確認を先に表示）
         # =====================================================
         missing_progress_set = set(today_review.missing_ids)
+        # The sidebar can rerun before the roster is rendered after a save.
+        attendance_return_target = st.session_state.pop("attendance_return_target", None)
         attendance_section = (
             attendance_roster.expander("✅ 出席記録（授業/自習）", expanded=True)
             if is_attendance_input else st.container()
@@ -11601,6 +11654,7 @@ if page == "閲覧":
                             can_make_up=sid in saved_absence_ids,
                             progress=(progress_done_by_id.get(sid), sid in _sidebar_choices_by_id)
                             if sid in lesson_ids_today and sid in editable_ids else None,
+                            scroll_on_return=attendance_return_target == (today, sid),
                         )
                         if row_editor is not None:
                             editor = row_editor

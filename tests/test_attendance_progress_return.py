@@ -21,6 +21,19 @@ def progress_marks(app, day, student_id):
     return [item.value for item in row.markdown if "進捗確認済み" in item.value]
 
 
+def scroll_targets(tree):
+    return [node for node in tree if getattr(node, "key", None) == "attendance_return_scroll"]
+
+
+def assert_scroll_target(test, app, day, student_id):
+    row = app.main.get_by_key(f"att_row_{day}_{student_id}")
+    targets = scroll_targets(app)
+    test.assertEqual(len(targets), 1)
+    test.assertEqual(scroll_targets(row), targets)
+    scripts = [node for node in targets[0].get("html") if node.proto.unsafe_allow_javascript]
+    test.assertEqual(len(scripts), 1)
+
+
 class AttendanceCurriculumReturnTests(unittest.TestCase):
     def setUp(self):
         self.fixture = progress_fixtures.ProgressUiTests()
@@ -126,6 +139,7 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertEqual(self.app.selectbox(key=task_key).value, "完了")
         self.assertTrue(any("進捗を保存できませんでした" in error.value for error in self.app.error))
         self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(scroll_targets(self.app))
 
         next(button for button in self.app.button if button.label == SAVE_CURRICULUM_AND_RETURN).click().run()
         self.assert_no_exception()
@@ -137,6 +151,7 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertFalse(any(str(button.key).startswith("att_save_") for button in self.app.button))
         self.assertEqual(len(progress_marks(self.app, self.today, "002")), 1)
         self.assertEqual(progress_marks(self.app, self.today, "2"), [])
+        assert_scroll_target(self, self.app, self.today, "002")
         self.assertEqual(
             {name: (self.fixture.data / name).read_bytes() for name in protected}, protected,
         )
@@ -179,6 +194,7 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
 
         self.assertEqual(self.app.button(key="app_nav_進捗").proto.type, "primary")
         self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], "002")
+        self.assertFalse(scroll_targets(self.app))
 
     def test_attendance_optional_jump_supports_contextual_curriculum_save(self):
         self.launch(self.attendance[:2])
@@ -205,6 +221,7 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertTrue(self.app.checkbox(key=f"att_open_after_save_{self.today}").value)
         self.assertEqual(len(progress_marks(self.app, self.today, "2")), 1)
         self.assertEqual(progress_marks(self.app, self.today, "002"), [])
+        assert_scroll_target(self, self.app, self.today, "2")
         self.assert_daily_summary(count=1, attendance=0, progress=1)
         completed_row = self.app.main.get_by_key(f"att_row_{self.today}_2")
         self.assertEqual(completed_row.button(key=f"att_progress_open_{self.today}_2").label, "進捗を開く")
@@ -282,10 +299,12 @@ class AttendanceProgressReturnExamTests(unittest.TestCase):
         self.assertEqual(self.app.selectbox(key=key).value, "完了")
         self.assertTrue(any("進捗を保存できませんでした" in entry.value for entry in self.app.error))
         self.assertEqual({name: self.snapshot(name) for name in files}, before)
+        self.assertFalse(scroll_targets(self.app))
 
         self.button_with_label(save_label).click().run()
         self.assert_page("出席")
         self.assert_confirmation(visible=True)
+        assert_scroll_target(self, self.app, self.day, self.sid)
         saved = pd.read_csv(exam_path, dtype=str, keep_default_na=False)
         self.assertEqual(
             saved[["student_id", "task_id", "is_done", "done_date"]].to_dict("records"),
@@ -303,12 +322,18 @@ class AttendanceProgressReturnExamTests(unittest.TestCase):
         no_progress.click().run()
         self.assert_page("出席")
         self.assert_confirmation(visible=True)
+        assert_scroll_target(self, self.app, self.day, self.sid)
         saved = pd.read_csv(self.data / "progress_skip_ok.csv", dtype=str, keep_default_na=False)
         self.assertEqual(
             saved[["date", "student_id"]].to_dict("records"),
             [dict(date=self.day, student_id=self.sid)],
         )
         self.assertEqual({name: self.snapshot(name) for name in files}, before)
+
+        self.app.run()
+        self.assert_page("出席")
+        self.assert_confirmation(visible=True)
+        self.assertFalse(scroll_targets(self.app))
 
         self.app.button(key=self.open_key()).click().run()
         self.assert_page("進捗")
