@@ -63,6 +63,27 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertEqual(self.app.button(key="app_nav_進捗").proto.type, "primary")
         self.assertEqual(self.app.session_state["_sidebar_selected_student_id"], sid)
 
+    def assert_daily_summary(self, count, attendance, progress):
+        summaries = [
+            message.value
+            for group in (self.app.warning, self.app.info, self.app.success, self.app.error)
+            for message in group
+            if "今日の未完了タスク" in message.value
+        ]
+        self.assertEqual(len(summaries), 1, summaries)
+        self.assertIn(f"今日の未完了タスク：{count}件", summaries[0])
+        self.assertIn(f"出欠 {attendance}", summaries[0])
+        self.assertIn(f"進捗 {progress}", summaries[0])
+        self.assertFalse(any(
+            "進捗登録がまだです" in warning.value for warning in self.app.warning
+        ))
+        self.assertFalse(any(
+            "出欠未登録：" in error.value for error in self.app.error
+        ))
+        self.assertFalse(any(
+            info.value.startswith("未完了：") and "出欠 " in info.value for info in self.app.info
+        ))
+
     def complete_curriculum_task(self, sid, save_label):
         self.app.selectbox(key=f"curr_state_{sid}_DEMO_C01_DEMO_T01").set_value("完了").run()
         self.assert_no_exception()
@@ -161,6 +182,15 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
 
     def test_attendance_optional_jump_supports_contextual_curriculum_save(self):
         self.launch(self.attendance[:2])
+        self.assert_daily_summary(count=2, attendance=1, progress=1)
+        pending_row = self.app.main.get_by_key(f"att_row_{self.today}_2")
+        self.assertEqual(pending_row.button(key=f"att_details_{self.today}_2").label, "準備・出欠を記録")
+        self.assertTrue(any("出欠未登録" in item.value for item in pending_row.markdown))
+        self.assertFalse(any(str(button.key).startswith("att_progress_open_") for button in pending_row.button))
+        lesson_row = self.app.main.get_by_key(f"att_row_{self.today}_002")
+        self.assertEqual(lesson_row.button(key=f"att_details_{self.today}_002").label, "準備・出欠を開く")
+        self.assertEqual(lesson_row.button(key=f"att_progress_open_{self.today}_002").label, "進捗を登録")
+        self.assertEqual(sum("進捗未登録" in item.value for item in lesson_row.markdown), 1)
         self.app.checkbox(key=f"att_open_after_save_{self.today}").check().run()
         self.app.button(key=f"att_details_{self.today}_2").click().run()
         self.app.button(key=f"att_save_{self.today}_2").click().run()
@@ -175,6 +205,12 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertTrue(self.app.checkbox(key=f"att_open_after_save_{self.today}").value)
         self.assertEqual(len(progress_marks(self.app, self.today, "2")), 1)
         self.assertEqual(progress_marks(self.app, self.today, "002"), [])
+        self.assert_daily_summary(count=1, attendance=0, progress=1)
+        completed_row = self.app.main.get_by_key(f"att_row_{self.today}_2")
+        self.assertEqual(completed_row.button(key=f"att_progress_open_{self.today}_2").label, "進捗を開く")
+        self.assertFalse(any("進捗未登録" in item.value for item in completed_row.markdown))
+        lesson_row = self.app.main.get_by_key(f"att_row_{self.today}_002")
+        self.assertEqual(lesson_row.button(key=f"att_progress_open_{self.today}_002").label, "進捗を登録")
 
 
 class AttendanceProgressReturnExamTests(unittest.TestCase):

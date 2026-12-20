@@ -94,11 +94,12 @@ class TopNavigationTests(unittest.TestCase):
                 seat_warnings = [value.removeprefix('⚠ ') for value in warnings if '座席未登録' in value]
                 self.assertEqual(seat_warnings, ['座席未登録の予定が 1 件あります。'] if label == '出席' else [])
                 seat_tables = self.missing_seat_tables()
-                self.assertEqual(len(seat_tables), int(label == '出席'))
+                self.assertEqual(seat_tables, [])
                 self.assertEqual(any('今日の未完了タスク' in value for value in warnings), label == '出席')
                 if label == '出席':
-                    self.assertEqual(seat_tables[0]['コマ'].tolist(), ['1'])
-                    self.assertIn('テスト生徒02（架空）', seat_tables[0]['生徒'].iloc[0])
+                    unassigned_row = self.at.main.get_by_key(f'att_row_{today}_DEMO002')
+                    self.assertTrue(any('1コマ' in item.value and '未配置' in item.value
+                                        for item in unassigned_row.markdown))
                     self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
                     row = self.at.main.get_by_key(f'att_row_{today}_DEMO001')
                     self.assertTrue(any('1コマ' in item.value and '席4' in item.value for item in row.markdown))
@@ -290,7 +291,10 @@ class TopNavigationTests(unittest.TestCase):
         self.assertIn(f'att_details_{today}_DEMO001', {b.key for b in self.at.button})
         self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
         self.assertTrue(any('座席未登録の予定が 1 件' in warning.value for warning in self.at.warning))
-        self.assertEqual(len(self.missing_seat_tables()), 1)
+        self.assertEqual(self.missing_seat_tables(), [])
+        restored_row = self.at.main.get_by_key(f'att_row_{today}_DEMO001')
+        self.assertTrue(any('1コマ' in item.value and '未配置' in item.value
+                            for item in restored_row.markdown))
         self.assertNotIn(f'show_legacy_quick_cancel_{today}', {c.key for c in self.at.checkbox})
 
         self.at.checkbox(key=f'show_date_override_panel_{today}').check().run()

@@ -49,7 +49,7 @@ class TodayEnrollmentUiTests(unittest.TestCase):
     def test_zero_display_and_attendance_candidates(self):
         at,visible=self.launch_fixture('zero')
         self.assertEqual(visible,[])
-        self.assertTrue(any('未確認の出席記録はありません' in c.value for c in at.success))
+        self.assertEqual(sum('今日の未完了タスクはありません' in c.value for c in at.success), 1)
 
     def test_invalid_date_errors_block_new_attendance(self):
         at,visible=self.launch_fixture('invalid')

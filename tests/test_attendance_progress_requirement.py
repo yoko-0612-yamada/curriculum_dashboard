@@ -52,8 +52,13 @@ class RequirementUiTests(unittest.TestCase):
             '    st.session_state["audit_unfinished"] = (today_rows, overdue_rows)\n'
             '    st.session_state["audit_summary"] = today_review.message\n'
             '    overdue_df = pd.DataFrame(overdue_rows)',1)
-        src=src.replace('                pending_count = len(pending_ids)',
-            '                st.session_state["audit_missing"] = missing_progress_ids\n                pending_count = len(pending_ids)',1)
+        missing_anchor = '                missing_progress_ids = [sid for sid in done_ids if sid in missing_progress_set]\n'
+        self.assertEqual(src.count(missing_anchor), 1)
+        src = src.replace(
+            missing_anchor,
+            missing_anchor + '                st.session_state["audit_missing"] = missing_progress_ids\n',
+            1,
+        )
         src=src.replace(
             '    today_rows = []\n',
             '    st.session_state["audit_unfinished_days"] = []\n    today_rows = []\n',
@@ -112,7 +117,19 @@ class RequirementUiTests(unittest.TestCase):
         self.assert_consistent(at,expected,past,today)
         self.assertEqual(at.session_state['audit_unfinished_completion_checks'], 0)
         self.assertEqual(at.session_state['audit_card_uses_summary_completion'], (True, True))
-        self.assertTrue(any('進捗登録がまだです' in message.value for message in at.warning))
+        previous_progress_warning = [
+            message.value for message in at.warning if '進捗登録がまだです' in message.value
+        ]
+        if past.month == today.month:
+            self.assertEqual(len(previous_progress_warning), 1)
+            self.assertIn('昨日以前の進捗登録がまだです', previous_progress_warning[0])
+            self.assertTrue(any('未完了タスク（昨日以前）' in message.value for message in at.error))
+            past_buttons = {str(button.key) for button in at.button}
+            self.assertTrue(any(
+                key.startswith(f'overdue_focus_{past}_L_') for key in past_buttons
+            ))
+        else:
+            self.assertEqual(previous_progress_warning, [])
         at.button(key='app_nav_進捗').click()
         self.assert_consistent(at,expected,past,today,unfinished=False)
         at.radio(key='view_mode_trial').set_value('検定課題')
