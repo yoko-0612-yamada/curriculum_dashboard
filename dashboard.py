@@ -7113,7 +7113,8 @@ def render_integrated_seat_view(monthly_schedule):
     st.subheader("🪑 座席表（今日の配置）")
     st.markdown("[今日の配置表へ](#today-seat-grid)")
 
-    today = dt.date.today().isoformat()
+    today_date = dt.date.today()
+    today = today_date.isoformat()
 
     draft_signature_key = f"seat_draft_signature_{today}"
     reset_key = f"seat_draft_reset_{today}"
@@ -7301,7 +7302,7 @@ def render_integrated_seat_view(monthly_schedule):
 
     seat_today_rows = []
     today_str = str(today)
-    today_wd = ["月", "火", "水", "木", "金", "土", "日"][dt.date.today().weekday()]
+    today_wd = ["月", "火", "水", "木", "金", "土", "日"][today_date.weekday()]
 
 
     # 生徒名マップ
@@ -7338,11 +7339,11 @@ def render_integrated_seat_view(monthly_schedule):
             )
 
 
-    # 今日の予定（座席確認用）
+    # 全コマの予定をここで作り、座席の確認と配置表の候補に使う。
     # monthly_schedule.csv がある日は月スケジュールを優先する。
     # 追加・キャンセルの例外も build_daily_plan_for_date 側で反映済み。
     seat_plan_today = build_daily_plan_for_date(
-        dt.date.today(),
+        today_date,
         students_enrollment_source,
         student_schedule,
         monthly_schedule,
@@ -7807,29 +7808,14 @@ def render_integrated_seat_view(monthly_schedule):
     # 今日の配置表のプルダウン候補を作る
     # d210: ここが古い週次スケジュール寄りだったため、
     # 振替・当日追加・月スケジュールの生徒が出ないことがあった。
-    # 今日の予定と同じ build_daily_plan_for_date() を主軸にして、
+    # 上で作成した全コマの予定を使い、
     # 念のため月スケジュール・例外・既存座席登録も候補に含める。
     today_student_ids_for_grid = set()
 
-    grid_today_date_obj = dt.date.today()
-    today_wd_for_grid = ["月", "火", "水", "木", "金", "土", "日"][grid_today_date_obj.weekday()]
-
     # 1) 最終的な今日の予定（キャンセル反映後）
-    grid_plan_today = build_daily_plan_for_date(
-        grid_today_date_obj,
-        students_enrollment_source,
-        student_schedule,
-        monthly_schedule,
-        schedule_overrides,
-        timeslots,
-        include_inactive=False,
-        apply_enrollment_dates=True,
-    )
-    grid_plan_today = filter_student_ids(grid_plan_today, _seat_page_active_ids)
-
-    if not grid_plan_today.empty and "student_id" in grid_plan_today.columns:
+    if not seat_plan_today.empty and "student_id" in seat_plan_today.columns:
         today_student_ids_for_grid |= set(
-            grid_plan_today["student_id"].astype(str).str.strip().tolist()
+            seat_plan_today["student_id"].astype(str).str.strip().tolist()
         )
 
     # 2) monthly_schedule.csv の今日の予定（保険）
@@ -7948,8 +7934,8 @@ def render_integrated_seat_view(monthly_schedule):
     # ただし例外対応用に、全コマ候補へ切り替えられるようにする。
     grid_slot_student_ids_map = {}
     try:
-        if grid_plan_today is not None and not grid_plan_today.empty and {"student_id", "slot"}.issubset(grid_plan_today.columns):
-            _gps = grid_plan_today.copy()
+        if not seat_plan_today.empty and {"student_id", "slot"}.issubset(seat_plan_today.columns):
+            _gps = seat_plan_today.copy()
             _gps["student_id"] = _gps["student_id"].fillna("").astype(str).str.strip()
             _gps["slot"] = _gps["slot"].fillna("").astype(str).str.strip().map(normalize_slot)
             for _slot, _g in _gps.groupby("slot"):
