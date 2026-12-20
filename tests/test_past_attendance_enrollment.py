@@ -61,6 +61,14 @@ class PastEnrollmentUiTests(unittest.TestCase):
         at=AppTest.from_file(str(f.app),default_timeout=40)
         at.session_state['auth_ok']=True;at.run()
         self.assertFalse(at.exception,[e.message for e in at.exception])
+        self.assertTrue(any('未完了タスク（昨日以前）：2件' in error.value for error in at.error))
+        self.assertFalse(any(str(button.key).startswith('overdue_') for button in at.button))
+        self.assertEqual((path.read_bytes(),path.stat().st_mtime_ns),before)
+
+        details = at.toggle(key=f'attendance_overdue_details_{today}')
+        self.assertFalse(details.value)
+        details.set_value(True).run()
+        self.assertFalse(at.exception,[e.message for e in at.exception])
         buttons=[b for b in at.button if str(b.key).startswith('overdue_lesson_')]
         self.assertTrue(any('_IN_' in b.key and not b.disabled for b in buttons))
         self.assertFalse(any('_OUT_' in b.key for b in buttons))

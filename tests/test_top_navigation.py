@@ -133,7 +133,6 @@ class TopNavigationTests(unittest.TestCase):
         shared_text = (
             '今日の在籍生徒数',
             '今日の未完了タスク',
-            '未完了タスク（昨日以前）',
             'サブ課題は一時停止中',
             'サブ課題の保存済み履歴',
             'タイピングは一時停止中',
@@ -151,6 +150,10 @@ class TopNavigationTests(unittest.TestCase):
                 self.assertEqual(sum('最終確認｜今日の入力状況' in v for v in rendered), 1)
                 for label in shared_text:
                     self.assertEqual(any(label in value for value in rendered), screen == '出席', label)
+                self.assertEqual(
+                    any('未完了タスク（昨日以前）' in value for value in rendered),
+                    screen == '出席' and past.month == today.month,
+                )
                 if screen == '進捗':
                     self.assertEqual(self.at.radio(key='view_mode_trial').value, 'カリキュラム課題')
                     self.assertFalse(self.at.selectbox(key='curr_state_DEMO001_DEMO_C01_DEMO_T01').disabled)
@@ -258,15 +261,14 @@ class TopNavigationTests(unittest.TestCase):
         overrides_before = pd.read_csv(overrides, dtype=str, keep_default_na=False)
         attendance_before = pd.read_csv(attendance, dtype=str, keep_default_na=False)
 
+        details_key = f'attendance_restore_details_{today}'
         for screen in ('進捗', '確認', '出席'):
             with self.subTest(screen=screen):
                 self.nav(screen)
                 expected = screen == '出席'
                 self.assertEqual(any('今日の取消済み予定が1件' in w.value for w in self.at.warning), expected)
-                restore_panels = [e.label for e in self.at.expander if '今日の取消済み予定を復活' in e.label]
-                self.assertEqual(restore_panels, ['↩ 今日の取消済み予定を復活'] if expected else [])
-                restore_buttons = [b for b in self.at.button if str(b.key).startswith('today_cancel_restore_')]
-                self.assertEqual(len(restore_buttons), int(expected))
+                self.assertEqual(details_key in {toggle.key for toggle in self.at.toggle}, expected)
+                self.assertFalse(any(str(b.key).startswith('today_cancel_restore_') for b in self.at.button))
                 self.assertFalse(any('座席未登録' in warning.value for warning in self.at.warning))
                 self.assertEqual(self.missing_seat_tables(), [])
 
@@ -274,10 +276,31 @@ class TopNavigationTests(unittest.TestCase):
         self.assertTrue(any('欠席' in item.value for item in row.markdown))
         self.assertIn(f'att_makeup_open_{today}_DEMO001', {b.key for b in row.button})
         self.assertNotIn(f'att_save_{today}_DEMO001', {b.key for b in self.at.button})
+
+        self.assertFalse(self.at.toggle(key=details_key).value)
+        self.at.toggle(key=details_key).set_value(True).run()
+        self.check()
+        restore_buttons = [b for b in self.at.button if str(b.key).startswith('today_cancel_restore_')]
+        self.assertEqual(len(restore_buttons), 1)
+        self.assertIn(f'today_cancel_restore_{today}_DEMO001_1_', restore_buttons[0].key)
+        pd.testing.assert_frame_equal(pd.read_csv(overrides, dtype=str, keep_default_na=False), overrides_before)
+        pd.testing.assert_frame_equal(pd.read_csv(attendance, dtype=str, keep_default_na=False), attendance_before)
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+
+        self.nav('進捗')
+        self.assertNotIn(details_key, {toggle.key for toggle in self.at.toggle})
+        self.assertFalse(any(str(b.key).startswith('today_cancel_restore_') for b in self.at.button))
+        self.nav('出席')
+        self.assertFalse(self.at.toggle(key=details_key).value)
+        self.assertFalse(any(str(b.key).startswith('today_cancel_restore_') for b in self.at.button))
+
+        self.at.toggle(key=details_key).set_value(True).run()
+        self.check()
         restore = next(b for b in self.at.button if str(b.key).startswith('today_cancel_restore_'))
         restore.click().run()
         self.check()
         self.assertFalse(any('今日の取消済み予定' in w.value for w in self.at.warning))
+        self.assertNotIn(details_key, {toggle.key for toggle in self.at.toggle})
         self.assertFalse(any(str(b.key).startswith('today_cancel_restore_') for b in self.at.button))
         pd.testing.assert_frame_equal(
             pd.read_csv(overrides, dtype=str, keep_default_na=False),
@@ -310,6 +333,38 @@ class TopNavigationTests(unittest.TestCase):
             [[future.isoformat(), 'DEMO001', '2', 'キャンセル'],
              [past.isoformat(), 'DEMO001', '1', 'キャンセル']],
         )
+
+    def test_today_roster_follows_compact_notices_and_recovery_opens_there(self):
+        today = date.today().isoformat()
+        self.f.write('monthly_schedule.csv', [
+            dict(date=today, student_id='DEMO001', slot=slot, session_type='授業')
+            for slot in ('1', '2')
+        ])
+        self.f.write('schedule_overrides.csv', [
+            dict(date=today, student_id='DEMO001', slot='2', action='キャンセル'),
+        ])
+        details_key = f'attendance_restore_details_{today}'
+        row_key = f'att_row_{today}_DEMO001'
+
+        self.nav('出席')
+        keys = [getattr(node, 'key', None) for node in self.at.main]
+        self.assertLess(keys.index('app_navigation'), keys.index('attendance_notices'))
+        self.assertLess(keys.index('attendance_notices'), keys.index('attendance_roster'))
+        self.assertLess(keys.index('attendance_roster'), keys.index(row_key))
+        self.assertLess(keys.index(row_key), keys.index('attendance_review'))
+        notices = self.at.main.get_by_key('attendance_notices')
+        self.at.main.get_by_key('attendance_roster').get_by_key(row_key)
+        self.assertTrue(any('今日の取消済み予定が1件' in w.value for w in notices.warning))
+        self.assertFalse(self.at.toggle(key=details_key).value)
+        self.assertFalse(any(str(b.key).startswith('today_cancel_restore_') for b in self.at.button))
+
+        self.at.toggle(key=details_key).set_value(True).run()
+        self.check()
+        notices = self.at.main.get_by_key('attendance_notices')
+        restore = [b for b in notices.button if str(b.key).startswith('today_cancel_restore_')]
+        self.assertEqual(len(restore), 1)
+        self.assertIn(f'today_cancel_restore_{today}_DEMO001_2_', restore[0].key)
+        self.at.main.get_by_key('attendance_roster').get_by_key(row_key)
 
     def test_month_seats_staged_data_and_return_selection(self):
         self.f.write('student_schedule.csv', [

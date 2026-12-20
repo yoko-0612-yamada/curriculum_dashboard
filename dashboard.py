@@ -8698,8 +8698,12 @@ if page == "閲覧":
     )
 
     sidebar_view_mode = ""
+    view_notices = st
     if is_attendance_input:
-        st.caption("画面を切り替えると未保存の出欠入力はリセットされます。出欠を保存してから進捗を登録してください。")
+        # 描画位置を先に確保し、既存の集計・保存の実行順は維持する。
+        view_notices = st.container(key="attendance_notices")
+        attendance_roster = st.container(key="attendance_roster")
+        attendance_review = st.container(key="attendance_review")
         from absence_makeup import AbsenceMakeup
         from absence_makeup_ui import render_absence_makeup
 
@@ -9001,7 +9005,7 @@ if page == "閲覧":
     _summary_typing_df = today_review.typing_log
     _summary_sub_pending = today_review.sub_pending
     if _today_unfinished_error:
-        st.error(f"今日の未完了・入力状況を作成できません: {_today_unfinished_error}")
+        view_notices.error(f"今日の未完了・入力状況を作成できません: {_today_unfinished_error}")
     render_today_input_status(
         status_columns, today_review.missing_ids, student_names_by_id, _today_unfinished_ids,
         today_review.message, needs_review=bool(_today_unfinished_error),
@@ -9126,7 +9130,7 @@ if page == "閲覧":
         k_df = pd.DataFrame(kentei_alert_rows).drop_duplicates()
 
 
-        st.warning(f"⚠ 検定結果未登録：{len(k_df)}件あります")
+        view_notices.warning(f"⚠ 検定結果未登録：{len(k_df)}件あります")
 
 
         for _, row in k_df.iterrows():
@@ -9520,8 +9524,9 @@ if page == "閲覧":
                 overdue_rows.append(row_data)
 
                     
+    overdue_progress_notice = ""
     if is_attendance_input and show_progress_warning:
-        st.warning("⚠ 昨日以前の進捗登録がまだです")
+        overdue_progress_notice = " 昨日以前の進捗登録がまだです。"
 
     def render_unfinished_section(title: str, df: pd.DataFrame, key_prefix: str):
         st.subheader(title)
@@ -9564,7 +9569,7 @@ if page == "閲覧":
             d_str = str(row.get("日付", "")).strip()
             sid = str(row.get("student_id", "")).strip()
             slot = str(row.get("コマ", "")).strip()
-            name = str(row.get("生徒", "")).strip()
+            name = student_labels_by_id.get(sid, str(row.get("生徒", "")).strip())
             kind_label = str(row.get("種別", "")).strip()
             status = str(row.get("状態", "")).strip()
             # d405: 状態文字の部分一致ではなく、未完了種別を明示判定する。
@@ -9830,23 +9835,15 @@ if page == "閲覧":
 
     overdue_df = pd.DataFrame(overdue_rows)
     if is_attendance_input:
-        st.divider()
         if overdue_rows:
-            with st.expander("昨日以前の未完了 確認用", expanded=False):
-                st.caption("昨日以前は、保存済み月スケジュールとスケジュール例外だけを見て判定します。現在の固定スケジュール変更には引っ張られません。")
-                debug_overdue = pd.DataFrame(overdue_rows)
-                show_cols = [c for c in ["日付", "student_id", "生徒", "コマ", "種別", "状態"] if c in debug_overdue.columns]
-                st.dataframe(debug_overdue[show_cols], use_container_width=True, hide_index=True)
-
-
-        overdue_count = len(overdue_df)
-        if overdue_count > 0:
-            st.error(f"🚨 未完了タスク（昨日以前）：{overdue_count}件あります（優先的に対応してください）")
-            render_unfinished_section("🚨 未完了タスク（昨日以前）", overdue_df, "overdue")
-        else:
-            st.success("✅ 未完了タスク（昨日以前）はありません")
-
-        st.divider()
+            overdue_notice, overdue_control = view_notices.columns([4, 2])
+            overdue_notice.error(
+                f"🚨 未完了タスク（昨日以前）：{len(overdue_df)}件あります。{overdue_progress_notice}"
+            )
+            if overdue_control.toggle("過去の未完了を確認", key=f"attendance_overdue_details_{today}"):
+                with view_notices.container():
+                    st.caption("昨日以前は保存済みの月予定と予定の例外で判定します。")
+                    render_unfinished_section("昨日以前の未完了を訂正", overdue_df, "overdue")
 
         # =====================================================
         # 🧩 サブ課題の日別確認（d300）
@@ -9918,12 +9915,12 @@ if page == "閲覧":
             )
 
             if _past_sub_pending_count:
-                st.error(
+                view_notices.error(
                     f"🚨 サブ課題確認未（昨日以前）："
                     f"{_past_sub_pending_count}件あります"
                 )
             if _today_sub_pending_count:
-                st.warning(
+                view_notices.warning(
                     f"⚠ サブ課題確認未（今日）："
                     f"{_today_sub_pending_count}件あります"
                 )
@@ -10022,126 +10019,97 @@ if page == "閲覧":
             ].copy()
 
     if is_attendance_input and not _today_cancel_rows.empty:
-        _restore_name_map = {}
-        if (
-            not students.empty
-            and "student_id" in students.columns
-            and "display_name" in students.columns
-        ):
-            _restore_name_map = dict(
-                zip(
-                    students["student_id"]
-                    .astype(str)
-                    .str.strip(),
-                    students["display_name"]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip(),
-                )
-            )
-
-        st.warning(
-            f"今日の取消済み予定が"
-            f"{len(_today_cancel_rows)}件あります。"
-            "誤って取消した場合は、ここから復活できます。"
-        )
-
-        with st.expander(
-            "↩ 今日の取消済み予定を復活",
-            expanded=True,
-        ):
-            for _restore_idx, _restore_row in (
-                _today_cancel_rows.iterrows()
-            ):
-                _restore_sid = str(
-                    _restore_row.get("student_id", "")
-                ).strip()
-                _restore_slot = normalize_slot(
-                    _restore_row.get("slot", "")
-                )
-                _restore_name = (
-                    _restore_name_map.get(
-                        _restore_sid,
-                        _restore_sid,
+        restore_notice, restore_control = view_notices.columns([4, 2])
+        restore_notice.warning(f"今日の取消済み予定が{len(_today_cancel_rows)}件あります。")
+        if restore_control.toggle("取消済み予定を確認", key=f"attendance_restore_details_{today}"):
+            with view_notices.container():
+                st.caption("誤って取り消した予定の「復活」を押してください。")
+                for _restore_idx, _restore_row in (
+                    _today_cancel_rows.iterrows()
+                ):
+                    _restore_sid = str(
+                        _restore_row.get("student_id", "")
+                    ).strip()
+                    _restore_slot = normalize_slot(
+                        _restore_row.get("slot", "")
                     )
-                    or _restore_sid
-                )
-                _restore_note = str(
-                    _restore_row.get("note", "")
-                ).strip()
+                    _restore_name = student_labels_by_id.get(_restore_sid, _restore_sid) or _restore_sid
+                    _restore_note = str(
+                        _restore_row.get("note", "")
+                    ).strip()
 
-                _rc1, _rc2 = st.columns([4, 1.4])
-                with _rc1:
-                    _restore_text = (
-                        f"{_restore_slot}コマ｜"
-                        f"{_restore_name}"
-                    )
-                    if _restore_note:
-                        _restore_text += (
-                            f"｜{_restore_note}"
+                    _rc1, _rc2 = st.columns([4, 1.4])
+                    with _rc1:
+                        _restore_text = (
+                            f"{_restore_slot}コマ｜"
+                            f"{_restore_name}"
                         )
-                    st.write(_restore_text)
-
-                with _rc2:
-                    if st.button(
-                        "復活",
-                        key=(
-                            f"today_cancel_restore_"
-                            f"{today}_"
-                            f"{_restore_sid}_"
-                            f"{_restore_slot}_"
-                            f"{_restore_idx}"
-                        ),
-                        use_container_width=True,
-                        help=(
-                            "今日のキャンセルだけを解除し、"
-                            "予定へ戻します。"
-                        ),
-                    ):
-                        _attendance_before_restore = (
-                            load_attendance_log().copy()
-                        )
-                        (
-                            _restored_overrides,
-                            _restored_attendance,
-                            _cleared_absence,
-                        ) = restore_cancelled_plan_and_clear_absence(
-                            schedule_overrides,
-                            _attendance_before_restore,
-                            student_id=_restore_sid,
-                            d=today,
-                            slot=_restore_slot,
-                        )
-                        if _cleared_absence:
-                            save_classroom_csv_batch([
-                                (SCHEDULE_OVERRIDES_CSV, _restored_overrides),
-                                (ATTENDANCE_LOG_CSV, attendance_csv_rows(_restored_attendance)),
-                            ])
-                        else:
-                            write_csv_atomic(_restored_overrides, SCHEDULE_OVERRIDES_CSV)
-
-                        _restore_message = (
-                            f"{_restore_name}の"
-                            f"{_restore_slot}コマを"
-                            "今日の予定へ復活しました。"
-                        )
-                        if _cleared_absence:
-                            _restore_message += (
-                                " 欠席・取消の出欠記録も"
-                                "未登録へ戻しました。"
+                        if _restore_note:
+                            _restore_text += (
+                                f"｜{_restore_note}"
                             )
+                        st.write(_restore_text)
 
-                        st.session_state[
-                            "today_restore_flash"
-                        ] = _restore_message
-                        st.rerun()
+                    with _rc2:
+                        if st.button(
+                            "復活",
+                            key=(
+                                f"today_cancel_restore_"
+                                f"{today}_"
+                                f"{_restore_sid}_"
+                                f"{_restore_slot}_"
+                                f"{_restore_idx}"
+                            ),
+                            use_container_width=True,
+                            help=(
+                                "今日のキャンセルだけを解除し、"
+                                "予定へ戻します。"
+                            ),
+                        ):
+                            _attendance_before_restore = (
+                                load_attendance_log().copy()
+                            )
+                            (
+                                _restored_overrides,
+                                _restored_attendance,
+                                _cleared_absence,
+                            ) = restore_cancelled_plan_and_clear_absence(
+                                schedule_overrides,
+                                _attendance_before_restore,
+                                student_id=_restore_sid,
+                                d=today,
+                                slot=_restore_slot,
+                            )
+                            if _cleared_absence:
+                                save_classroom_csv_batch([
+                                    (SCHEDULE_OVERRIDES_CSV, _restored_overrides),
+                                    (ATTENDANCE_LOG_CSV, attendance_csv_rows(_restored_attendance)),
+                                ])
+                            else:
+                                write_csv_atomic(_restored_overrides, SCHEDULE_OVERRIDES_CSV)
+
+                            _restore_message = (
+                                f"{_restore_name}の"
+                                f"{_restore_slot}コマを"
+                                "今日の予定へ復活しました。"
+                            )
+                            if _cleared_absence:
+                                _restore_message += (
+                                    " 欠席・取消の出欠記録も"
+                                    "未登録へ戻しました。"
+                                )
+
+                            st.session_state[
+                                "today_restore_flash"
+                            ] = _restore_message
+                            st.rerun()
 
     _today_restore_flash = st.session_state.pop(
         "today_restore_flash",
         "",
     )
     if _today_restore_flash:
-        st.success(_today_restore_flash)
+        view_notices.success(_today_restore_flash)
 
     # =====================================================
     # 今日の予定の元データ
@@ -10182,18 +10150,19 @@ if page == "閲覧":
         st.session_state["today_task_hint_map"] = {}
         st.session_state["today_sub_hint_map"] = {}
         if is_attendance_input:
-            render_attendance_unfinished_counts(today_count, today_attendance_pending, today_display_error)
-            saved_absence_ids = saved_absence_ids_for_day(att_df_check, today)
-            if saved_absence_ids:
-                with st.expander("✅ 出席記録（授業/自習）", expanded=True):
-                    for sid in saved_absence_ids:
-                        _, row_makeup = render_attendance_student_row(
-                            today, sid, student_labels_by_id.get(sid, sid), "欠席", can_make_up=True,
-                        )
-                        if row_makeup is not None:
-                            absence_makeup_content = row_makeup
-            elif not today_display_error:
-                st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
+            with attendance_roster:
+                render_attendance_unfinished_counts(today_count, today_attendance_pending, today_display_error)
+                saved_absence_ids = saved_absence_ids_for_day(att_df_check, today)
+                if saved_absence_ids:
+                    with st.expander("✅ 出席記録（授業/自習）", expanded=True):
+                        for sid in saved_absence_ids:
+                            _, row_makeup = render_attendance_student_row(
+                                today, sid, student_labels_by_id.get(sid, sid), "欠席", can_make_up=True,
+                            )
+                            if row_makeup is not None:
+                                absence_makeup_content = row_makeup
+                elif not today_display_error:
+                    st.info("今日の出席記録の対象となる予定はありません。予定を確認するには上部の「カレンダー」を開いてください。")
             show_attendance_makeup(today, absence_makeup_content)
     else:
         preparation_log_signature = classroom_file_signature(PREPARATION_LOG_CSV)
@@ -10203,7 +10172,7 @@ if page == "閲覧":
         except (OSError, ValueError):
             preparation_log_readable = False
             preparation_log_df = pd.DataFrame(columns=PREPARATION_LOG_COLS)
-            st.error("準備記録を読み込めませんでした。")
+            view_notices.error("準備記録を読み込めませんでした。")
 
         # current merge（最新ログの「done以外」を優先）
         today_view = today_view.merge(
@@ -11331,8 +11300,8 @@ if page == "閲覧":
             missing_seat_df = pd.DataFrame(missing_seat_rows).drop_duplicates(
                 subset=["student_id", "コマ"], keep="first",
             )
-            st.warning(f"⚠ 座席未登録の予定が {len(missing_seat_df)} 件あります。")
-            seat_warning_details = st.container()
+            view_notices.warning(f"⚠ 座席未登録の予定が {len(missing_seat_df)} 件あります。")
+            seat_warning_details = attendance_review.container()
 
         today_view["_pending_mark"] = ""
         today_view["_missing_mark"] = ""
@@ -11359,14 +11328,10 @@ if page == "閲覧":
         # =====================================================
         missing_progress_set = set(today_review.missing_ids)
         attendance_section = (
-            st.expander("✅ 出席記録（授業/自習）", expanded=True)
+            attendance_roster.expander("✅ 出席記録（授業/自習）", expanded=True)
             if is_attendance_input else st.container()
         )
         with attendance_section:
-            if is_attendance_input:
-                st.caption("授業・自習・欠席を選び、「出欠を保存／更新」で保存します。確認済みの記録も同じ方法で上書きできます。")
-                st.caption("授業の出欠を保存すると、その行から進捗を開けます。課題を記録しない日も、進捗画面で確認済みにできます。")
-
             _prep_flash = st.session_state.pop("preparation_flash", "")
             if _prep_flash:
                 st.success(_prep_flash)
@@ -11382,11 +11347,10 @@ if page == "閲覧":
                 prep_occupants = preparation_seat_occupants(
                     prep_day_seats, day=today, normalize_slot=normalize_slot,
                 )
-                st.markdown("### 🧰 今日の準備チェック")
             if _prep_pending_count:
-                st.warning(f"未準備 {_prep_pending_count}人／準備済み {_prep_done_count}人")
+                view_notices.warning(f"未準備 {_prep_pending_count}人／準備済み {_prep_done_count}人")
             elif is_attendance_input:
-                st.success(f"全員の準備が完了しています（{_prep_done_count}/{_prep_total}）")
+                attendance_review.success(f"全員の準備が完了しています（{_prep_done_count}/{_prep_total}）")
 
             att_df = load_attendance_log()
 
@@ -11512,15 +11476,16 @@ if page == "閲覧":
                         })
 
                 if _count_mismatch_rows:
-                    st.warning(
+                    view_notices.warning(
                         f"⚠ 予定授業回数と授業実績回数が一致していない生徒が {len(_count_mismatch_rows)} 人います。"
                     )
-                    st.dataframe(
+                    review = attendance_review if is_attendance_input else st
+                    review.dataframe(
                         pd.DataFrame(_count_mismatch_rows),
                         use_container_width=True,
                         hide_index=True,
                     )
-                    st.caption("予定授業回数と授業実績回数が意図的に違う場合は問題ありません。未確認のズレがないかだけ確認してください。")
+                    review.caption("予定授業回数と授業実績回数が意図的に違う場合は問題ありません。未確認のズレがないかだけ確認してください。")
                 
                 
                 missing_progress_ids = [sid for sid in done_ids if sid in missing_progress_set]
@@ -11563,7 +11528,7 @@ if page == "閲覧":
                     # 出欠登録後に自動で生徒画面へ寄せると便利だが、
                     # その分、課題画面の判定・表示切替も走りやすい。
                     # 忙しい日はOFFのまま保存だけにすると体感が軽い。
-                    open_after_attendance_save = st.checkbox(
+                    open_after_attendance_save = attendance_review.checkbox(
                         "出欠登録後にこの生徒を自動で開く",
                         value=False,
                         key=f"att_open_after_save_{today}",
@@ -11713,6 +11678,7 @@ if page == "閲覧":
 
 
                             with editor:
+                                st.caption("画面を切り替えると未保存の出欠入力はリセットされます。出欠を保存してから進捗を登録してください。")
                                 # d371: 準備作業中に見つけやすいよう「準備完了」を最左列へ。
                                 c1, c2, c3, c4, c6 = st.columns([1.6, 3, 2, 3, 2])
 

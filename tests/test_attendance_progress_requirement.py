@@ -117,21 +117,29 @@ class RequirementUiTests(unittest.TestCase):
         self.assert_consistent(at,expected,past,today)
         self.assertEqual(at.session_state['audit_unfinished_completion_checks'], 0)
         self.assertEqual(at.session_state['audit_card_uses_summary_completion'], (True, True))
-        previous_progress_warning = [
-            message.value for message in at.warning if '進捗登録がまだです' in message.value
+        past_errors = [
+            message.value for message in at.error if '未完了タスク（昨日以前）' in message.value
         ]
+        details_key = f'attendance_overdue_details_{today}'
+        self.assertFalse(any(str(button.key).startswith('overdue_') for button in at.button))
+        self.assertFalse(any('昨日以前の進捗登録がまだです' in message.value for message in at.warning))
         if past.month == today.month:
-            self.assertEqual(len(previous_progress_warning), 1)
-            self.assertIn('昨日以前の進捗登録がまだです', previous_progress_warning[0])
-            self.assertTrue(any('未完了タスク（昨日以前）' in message.value for message in at.error))
-            past_buttons = {str(button.key) for button in at.button}
+            self.assertEqual(len(past_errors), 1)
+            self.assertIn(f'未完了タスク（昨日以前）：{len(expected)}件', past_errors[0])
+            self.assertIn('昨日以前の進捗登録がまだです', past_errors[0])
+            self.assertFalse(at.toggle(key=details_key).value)
+            at.toggle(key=details_key).set_value(True)
+            self.assert_consistent(at,expected,past,today)
             self.assertTrue(any(
-                key.startswith(f'overdue_focus_{past}_L_') for key in past_buttons
+                str(button.key).startswith(f'overdue_focus_{past}_L_') for button in at.button
             ))
         else:
-            self.assertEqual(previous_progress_warning, [])
+            self.assertFalse(past_errors)
+            self.assertNotIn(details_key, {toggle.key for toggle in at.toggle})
         at.button(key='app_nav_進捗').click()
         self.assert_consistent(at,expected,past,today,unfinished=False)
+        self.assertNotIn(details_key, {toggle.key for toggle in at.toggle})
+        self.assertFalse(any(str(button.key).startswith('overdue_') for button in at.button))
         at.radio(key='view_mode_trial').set_value('検定課題')
         self.assert_consistent(at,expected,past,today,unfinished=False)
         at.button(key='app_nav_確認').click()
