@@ -11725,7 +11725,10 @@ if page == "閲覧":
                             (rec or {}).get("kind"),
                         )
                         status = {
-                            "lesson": "授業", "selfstudy": "自習", "absence": "欠席", "cancel": "キャンセル",
+                            "lesson": "授業",
+                            "selfstudy": "✅ 自習・出席済み",
+                            "absence": "欠席",
+                            "cancel": "キャンセル",
                         }.get(kind, "出欠未登録")
                         slots = slots_by_student.get(sid, {})
                         summary = " ／ ".join(

@@ -178,6 +178,43 @@ class AttendanceCurriculumReturnTests(unittest.TestCase):
         self.assertFalse(any(str(button.key).startswith("att_save_") for button in self.app.button))
         self.assertEqual(path.read_bytes(), before)
 
+    def test_selfstudy_badge_appears_on_the_closed_row_only_after_attendance_save(self):
+        self.fixture.write("monthly_schedule.csv", [
+            dict(student_id=sid, date=self.today, slot="1", session_type=kind, reason="通常")
+            for sid, kind in (("002", "自習"), ("2", "授業"))
+        ])
+        self.launch(self.attendance[-1:])
+        day = self.today
+        badge = "✅ 自習・出席済み"
+        selfstudy_row = self.app.main.get_by_key(f"att_row_{day}_002")
+        self.assertTrue(any("出欠未登録" in item.value for item in selfstudy_row.markdown))
+        self.assertFalse(any(badge in item.value for item in selfstudy_row.markdown))
+        self.assertNotIn(f"att_progress_open_{day}_002", {button.key for button in selfstudy_row.button})
+
+        self.app.button(key=f"att_details_{day}_002").click().run()
+        self.assert_no_exception()
+        self.assertEqual(self.app.selectbox(key=f"att_kind_{day}_002").value, "自習")
+        self.app.button(key=f"att_save_{day}_002").click().run()
+        self.assert_no_exception()
+        self.app.run()
+        self.assert_no_exception()
+
+        selfstudy_row = self.app.main.get_by_key(f"att_row_{day}_002")
+        self.assertEqual(sum(badge in item.value for item in selfstudy_row.markdown), 1)
+        self.assertFalse(any("出欠未登録" in item.value for item in selfstudy_row.markdown))
+        self.assertEqual(selfstudy_row.button(key=f"att_details_{day}_002").label, "準備・出欠を開く")
+        self.assertNotIn(f"att_save_{day}_002", {button.key for button in selfstudy_row.button})
+        self.assertNotIn(f"att_progress_open_{day}_002", {button.key for button in selfstudy_row.button})
+
+        lesson_row = self.app.main.get_by_key(f"att_row_{day}_2")
+        self.assertFalse(any(badge in item.value for item in lesson_row.markdown))
+        self.assertEqual(lesson_row.button(key=f"att_progress_open_{day}_2").label, "進捗を登録")
+        saved = pd.read_csv(self.fixture.data / "attendance_log.csv", dtype=str, keep_default_na=False)
+        self.assertEqual(
+            saved.loc[saved["date"].eq(day)].set_index("student_id")["kind"].to_dict(),
+            {"002": "selfstudy", "2": "lesson"},
+        )
+
     def test_manual_progress_navigation_always_uses_normal_save(self):
         self.launch(self.attendance)
         self.open_progress("002")
