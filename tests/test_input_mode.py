@@ -70,6 +70,77 @@ class InputModeTests(unittest.TestCase):
                 self.assertFalse(any(str(b.key).startswith('att_save_') for b in self.at.button))
                 self.assertTrue(pd.read_csv(self.f.data/'attendance_log.csv').student_id.eq(self.sid).any())
 
+    def test_attendance_save_opens_exam_progress_safely_with_duplicate_task_ids(self):
+        day, sid = self.day, self.sid
+        other_sid = "DEMO002"
+        self.f.write("students.csv", [
+            dict(student_id=student_id, display_name=name, is_active="true")
+            for student_id, name in ((sid, "テスト生徒01（架空）"), (other_sid, "テスト生徒02（架空）"))
+        ])
+        self.f.write("monthly_schedule.csv", [
+            dict(student_id=sid, date=day, slot="1", session_type="自習", reason="通常"),
+        ])
+        self.f.write("attendance_log.csv", [dict(student_id=sid, date=day, kind="selfstudy")])
+        self.f.write("kentei_training_status.csv", [dict(student_id=sid, grade="4", is_training="true")])
+        self.f.write("kentei_tasks.csv", [
+            dict(grade="4", task_id="2", task_name="重複の共通課題", order=1, student_id=""),
+            dict(grade="4", task_id=" 2 ", task_name="重複の個別課題", order=2, student_id=sid),
+            dict(grade="4", task_id="002", task_name="記録できる課題", order=3, student_id=""),
+            dict(grade="3", task_id="2", task_name="別の級の課題", order=1, student_id=""),
+        ])
+        self.f.write("kentei_progress.csv", [
+            dict(student_id=sid, grade="4", task_id="2", is_done="true", is_skip="false",
+                 done_date="2026-01-01", note="保持する完了メモ"),
+            dict(student_id=sid, grade="4", task_id=" 2 ", is_done="false", is_skip="true",
+                 note="保持するスキップメモ"),
+            dict(student_id=other_sid, grade="4", task_id="2", is_done="true", is_skip="false",
+                 done_date="2026-01-02", note="別の生徒のメモ"),
+        ])
+        progress_path = self.f.data / "kentei_progress.csv"
+        before_progress = pd.read_csv(progress_path, dtype=str, keep_default_na=False)
+        master_path = self.f.data / "kentei_tasks.csv"
+        before_master = master_path.read_bytes()
+
+        self.run_view()
+        self.at.checkbox(key=f"att_open_after_save_{day}").check().run()
+        self.at.button(key=f"att_details_{day}_{sid}").click().run()
+        self.assertEqual(self.at.selectbox(key=f"att_kind_{day}_{sid}").value, "自習")
+        self.at.selectbox(key=f"att_kind_{day}_{sid}").set_value("授業").run()
+        self.at.checkbox(key=f"att_count_mismatch_confirm_d410_{day}_{sid}_1").check().run()
+        self.at.button(key=f"att_save_{day}_{sid}").click().run()
+
+        attendance = pd.read_csv(self.f.data / "attendance_log.csv", dtype=str, keep_default_na=False)
+        self.assertEqual(attendance[["student_id", "date", "kind"]].to_dict("records"), [
+            dict(student_id=sid, date=day, kind="lesson"),
+        ])
+        self.assertFalse(self.at.exception, [error.message for error in self.at.exception])
+        self.assertEqual(self.at.button(key="app_nav_進捗").proto.type, "primary")
+        self.assertEqual(self.at.radio(key="view_mode_trial").value, "検定課題")
+        self.assertEqual(self.at.session_state["_sidebar_selected_student_id"], sid)
+        self.assertTrue(any("課題ID" in warning.value and "重複" in warning.value
+                            for warning in self.at.warning))
+        state_key = f"kentei_state_{sid}_4_002"
+        self.assertEqual([widget.key for widget in self.at.selectbox
+                          if str(widget.key).startswith("kentei_state_")], [state_key])
+        order_inputs = [widget for widget in self.at.number_input
+                        if str(widget.key).startswith("kentei_order_edit_")]
+        self.assertEqual([widget.key for widget in order_inputs], [f"kentei_order_edit_{sid}_4_002"])
+        self.assertTrue(order_inputs[0].proto.disabled)
+        self.assertTrue(self.at.button(key=f"kentei_order_save_{sid}_4").disabled)
+
+        self.at.selectbox(key=state_key).set_value("完了").run()
+        next(button for button in self.at.button
+             if button.label == "💾 保存して出席へ戻る（検定課題）").click().run()
+        self.assertFalse(self.at.exception, [error.message for error in self.at.exception])
+        self.assertEqual(self.at.button(key="app_nav_出席").proto.type, "primary")
+        saved = pd.read_csv(progress_path, dtype=str, keep_default_na=False)
+        new_record = saved["student_id"].eq(sid) & saved["grade"].eq("4") & saved["task_id"].eq("002")
+        self.assertEqual(saved.loc[new_record, ["is_done", "is_skip", "done_date"]].to_dict("records"), [
+            dict(is_done="true", is_skip="false", done_date=day),
+        ])
+        pd.testing.assert_frame_equal(saved.loc[~new_record].reset_index(drop=True), before_progress)
+        self.assertEqual(master_path.read_bytes(), before_master)
+
     def test_unsaved_attendance_reset_progress_retained_and_saved(self):
         self.at.session_state['sidebar_student']='テスト生徒01（架空）'
         self.run_view()

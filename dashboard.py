@@ -14380,19 +14380,23 @@ if page == "閲覧":
             elif passed_this_grade and st.session_state.get("override_passed_lock", False):
                 st.warning("⚠ 合格済み級の編集モードです。保存内容に注意してください")
 
-            # tasks: common + student-specific
-            tasks = kentei_tasks.copy()
+            tasks = kentei_tasks.loc[kentei_tasks["grade"].astype(str).str.strip().eq(grade_sel)].copy()
             tasks["student_id"] = tasks["student_id"].fillna("").astype(str).str.strip()
-            tasks = tasks[
-                (tasks["grade"].astype(str).str.strip() == grade_sel)
-                & (
-                    (tasks["student_id"] == "")
-                    | (tasks["student_id"] == student_id)
+            tasks["task_id"] = tasks["task_id"].fillna("").astype(str).str.strip()
+            visible_tasks = tasks["student_id"].isin(("", student_id))
+            # 順番と進捗の保存先を一意に特定できる課題だけを編集する。
+            invalid_ids = tasks["task_id"].eq("") | tasks["task_id"].duplicated(keep=False)
+            blocked_ids = tasks.loc[visible_tasks & invalid_ids, "task_id"].drop_duplicates()
+            if not blocked_ids.empty:
+                blocked_id_labels = "、".join(blocked_ids.replace("", "未設定"))
+                st.warning(
+                    f"{grade_sel}級に重複または未設定の課題IDがあります（{blocked_id_labels}）。"
+                    "該当課題の進捗と、この級の課題順は編集できません。"
+                    "「管理（入力）」の「検定課題管理」で確認してください。"
                 )
-            ].copy()
-
-            if tasks.empty:
+            elif not visible_tasks.any():
                 st.info("この級の課題が登録されていません。")
+            tasks = tasks.loc[visible_tasks & ~invalid_ids].copy()
 
             tasks["order_num"] = pd.to_numeric(
                 tasks["order"],
@@ -14477,6 +14481,7 @@ if page == "閲覧":
                         max_value=max(200, len(_tasks_for_order) + 50),
                         value=_default_order,
                         step=1,
+                        disabled=not blocked_ids.empty,
                         key=(
                             f"kentei_order_edit_{student_id}_"
                             f"{grade_sel}_{_otid}"
@@ -14491,7 +14496,7 @@ if page == "閲覧":
                 if st.button(
                     "💾 この級の課題順を保存",
                     key=f"kentei_order_save_{student_id}_{grade_sel}",
-                    disabled=tasks.empty,
+                    disabled=tasks.empty or not blocked_ids.empty,
                     use_container_width=True,
                 ):
                     _order_df = pd.DataFrame(_order_edit_rows)
