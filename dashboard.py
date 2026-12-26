@@ -9080,21 +9080,23 @@ if page == "閲覧":
 
     today = dt.date.today()
     _goal_owns_next_task = False
-    if is_progress_input and selected_student_id:
-        from goal_plan_ui import build_goal_catalog, render_student_goal
+    def _goal_catalog():
+        from goal_plan_ui import build_goal_catalog
 
-        def _goal_catalog():
-            active_courses = curr_courses.loc[
-                curr_courses["is_active"].fillna("").astype(str).str.strip().str.lower()
-                .isin(("", "true", "1", "yes"))
-            ] if "is_active" in curr_courses else curr_courses
-            active_tasks = curr_tasks.loc[
-                active_curriculum_task_mask(curr_tasks)
-                & curr_tasks.get("course_id", pd.Series("", index=curr_tasks.index)).isin(
-                    active_courses.get("course_id", pd.Series(dtype=str))
-                )
-            ]
-            return build_goal_catalog(active_tasks, kentei_tasks, active_courses)
+        active_courses = curr_courses.loc[
+            curr_courses["is_active"].fillna("").astype(str).str.strip().str.lower()
+            .isin(("", "true", "1", "yes"))
+        ] if "is_active" in curr_courses else curr_courses
+        active_tasks = curr_tasks.loc[
+            active_curriculum_task_mask(curr_tasks)
+            & curr_tasks.get("course_id", pd.Series("", index=curr_tasks.index)).isin(
+                active_courses.get("course_id", pd.Series(dtype=str))
+            )
+        ]
+        return build_goal_catalog(active_tasks, kentei_tasks, active_courses)
+
+    if is_progress_input and selected_student_id:
+        from goal_plan_ui import render_student_goal
 
         def _goal_capacity(sid, start, deadline):
             return goal_lesson_capacity(sid, start, deadline, students_enrollment_source,
@@ -11861,7 +11863,23 @@ if page == "閲覧":
                                         st.session_state.get("today_sub_hint_map", {}).get(sid_str, "")
                                     ).strip()
 
-                                    if _today_hint_for_att:
+                                    goal_task = None
+                                    if sid_str in today_exam_ids:
+                                        exam_grade_for_att = today_exam_grade_map.get(sid_str)
+                                        _today_hint_for_att = (
+                                            f"🎫 検定（{exam_grade_for_att}級）" if exam_grade_for_att else "🎫 検定"
+                                        )
+                                    elif curr_prog_available and kentei_prog_available:
+                                        from goal_plan_ui import attendance_goal_task
+
+                                        goal_task = attendance_goal_task(
+                                            GOAL_PLANS_FILE, sid_str, load_catalog=_goal_catalog,
+                                            curriculum_progress=curr_prog, kentei_progress=kentei_prog,
+                                        )
+
+                                    if goal_task:
+                                        st.success(f"🎯 今日やる課題：{goal_task}")
+                                    elif _today_hint_for_att:
                                         st.success(f"🎯 今日やる予定：{_today_hint_for_att}")
                                     if _today_sub_for_att and not is_feature_paused("subtask", today):
                                         st.caption(f"➕ {_today_sub_for_att}")

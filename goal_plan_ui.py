@@ -94,6 +94,22 @@ def render_goal_priority(path, kind, load_catalog):
                 st.rerun()
 
 
+def attendance_goal_task(path, student_id, *, load_catalog, curriculum_progress, kentei_progress):
+    """Read the next planned task for an opened attendance row."""
+    try:
+        state = load_goal_state(path)
+    except (OSError, ValueError):
+        return None
+    plan = active_goal(state, student_id)
+    if plan is None:
+        return None
+    catalog, progress = _student_goal_tasks(
+        student_id, load_catalog, curriculum_progress, kentei_progress,
+    )
+    task = next_goal_task(plan, catalog, progress)
+    return _task_caption(catalog, state.priorities, task) if task is not None else None
+
+
 def render_student_goal(
     path, student_id, student_label, today, *, load_catalog, curriculum_progress,
     kentei_progress, progress_available, count_lessons,
@@ -114,12 +130,8 @@ def render_student_goal(
     if not progress_available:
         st.warning("進捗記録を読み込めないため、目標計画の候補を確認できません。")
         return plan is not None
-    catalog = {
-        key: task for key, task in load_catalog().items() if task.owner in ("", student_id)
-    }
-    progress = progress_status(
-        student_id, _student_progress_records(curriculum_progress, student_id),
-        _student_progress_records(kentei_progress, student_id),
+    catalog, progress = _student_goal_tasks(
+        student_id, load_catalog, curriculum_progress, kentei_progress,
     )
     if plan:
         next_task = next_goal_task(plan, catalog.keys(), progress)
@@ -133,6 +145,17 @@ def render_student_goal(
     if opened:
         _render_goal_editor(path, state, plan, student_id, student_label, today, catalog, progress, count_lessons)
     return plan is not None
+
+
+def _student_goal_tasks(student_id, load_catalog, curriculum_progress, kentei_progress):
+    catalog = {
+        key: task for key, task in load_catalog().items() if task.owner in ("", student_id)
+    }
+    progress = progress_status(
+        student_id, _student_progress_records(curriculum_progress, student_id),
+        _student_progress_records(kentei_progress, student_id),
+    )
+    return catalog, progress
 
 
 def _student_progress_records(frame, student_id):

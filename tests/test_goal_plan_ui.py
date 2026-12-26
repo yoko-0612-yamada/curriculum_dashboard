@@ -98,6 +98,88 @@ class GoalPlanUiTests(unittest.TestCase):
 
         return patch.object(Path, "replace", fail_replace)
 
+    def test_attendance_shows_one_goal_task_only_for_the_open_student_and_lets_exam_take_priority(self):
+        day = self.today.isoformat()
+        self.fixture.write("monthly_schedule.csv", [
+            dict(student_id=sid, date=day, slot=slot, session_type=kind, reason="通常")
+            for sid, slot, kind in (("002", "1", "授業"), ("002", "2", "自習"), ("2", "1", "授業"))
+        ])
+        self.goal_file.write_text(json.dumps({
+            "version": 1,
+            "priorities": [self.star],
+            "plans": [{
+                "student_id": "002", "goal": self.goal, "deadline": self.deadline.isoformat(),
+                "saved_at": f"{day}T00:00:00+00:00", "archived": False,
+                "items": [
+                    {"key": key, "decision": decision}
+                    for key, decision in (
+                        (("kentei", "4", "01"), "planned"), (("kentei", "4", "02"), "planned"),
+                        (self.omit, "omit"), (self.star, "planned"), (self.second, "planned"),
+                    )
+                ],
+            }],
+        }), encoding="utf-8")
+        protected = {
+            self.fixture.data / name: (self.fixture.data / name).read_bytes()
+            for name in (
+                "goal_plans.json", "monthly_schedule.csv", "attendance_log.csv",
+                "curriculum_progress.csv", "kentei_progress.csv",
+            )
+        }
+        app = self.run_app()
+        app.button(key="app_nav_出席").click().run()
+        self.check_app(app)
+
+        def task_lines(tree):
+            return [
+                item.value
+                for elements in (tree.text, tree.caption, tree.success, tree.info, tree.markdown)
+                for item in elements
+                if "今日やる課題" in item.value
+            ]
+
+        def ordinary_hints(tree):
+            return [item.value for item in tree.success if "今日やる予定" in item.value]
+
+        def toggle_row(sid):
+            app.button(key=f"att_details_{day}_{sid}").click().run()
+            self.check_app(app)
+            return app.main.get_by_key(f"att_row_{day}_{sid}")
+
+        self.assertEqual(task_lines(app), [])
+        plan_row = toggle_row("002")
+        lines = task_lines(plan_row)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("⭐ 条件を変えて試す", lines[0])
+        self.assertEqual(task_lines(app), lines)
+        self.assertEqual(ordinary_hints(plan_row), [])
+        self.assertEqual(task_lines(toggle_row("002")), [])
+
+        other_row = toggle_row("2")
+        self.assertEqual(task_lines(app), [])
+        self.assertEqual(len(ordinary_hints(other_row)), 1)
+        self.assertIn("作品を変更する", ordinary_hints(other_row)[0])
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+
+        self.fixture.write("monthly_schedule.csv", [
+            dict(student_id="002", date=day, slot="1", session_type="自習", reason="通常"),
+        ])
+        protected[self.fixture.data / "monthly_schedule.csv"] = (
+            self.fixture.data / "monthly_schedule.csv"
+        ).read_bytes()
+        self.assertEqual(task_lines(toggle_row("002")), lines)
+
+        self.fixture.write("kentei_exam_schedule.csv", [
+            dict(student_id="002", grade="4", exam_date=day),
+        ])
+        app.run()
+        self.check_app(app)
+        plan_row = app.main.get_by_key(f"att_row_{day}_002")
+        self.assertEqual(task_lines(app), [])
+        self.assertEqual(len(ordinary_hints(plan_row)), 1)
+        self.assertIn("検定（4級）", ordinary_hints(plan_row)[0])
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+
     def test_star_choice_persisted_goal_and_ordinary_progress_save(self):
         protected = {
             self.fixture.data / filename: (self.fixture.data / filename).read_bytes()
